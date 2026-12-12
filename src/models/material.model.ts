@@ -19,6 +19,8 @@ const materialSchema = new Schema<IMaterial>(
     processingAt: { type: Date, default: null },
     processedAt: { type: Date, default: null },
     error: { type: String, default: null },
+    // Which reader gave the last "no text" verdict (see READER_VERSION)
+    readerVersion: { type: Number, default: null },
   },
   { timestamps: true }
 );

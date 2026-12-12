@@ -1,3 +1,4 @@
+import type { Part } from '@google/genai';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import { PDFDocument } from 'pdf-lib';
@@ -15,6 +16,12 @@ export interface ExtractedText {
   /** Scanned pages read with the AI, for the student's monthly usage. */
   scanned?: number;
 }
+
+/**
+ * Bumped when the readers learn to read more (e.g. pictures on slides), so a
+ * file that had "no text" under an older reader is tried once more.
+ */
+export const READER_VERSION = 2;
 
 export class UnsupportedFileError extends Error {
   constructor(extension: string) {
@@ -295,27 +302,199 @@ const decodeXml = (text: string) =>
     .replace(/&apos;/g, "'")
     .replace(/&amp;/g, '&');
 
-const readPptx = async (buffer: Buffer): Promise<ExtractedText> => {
+// A slide with pictures and less typed text than this has the AI read its pictures
+const SLIDE_TEXT_BELOW = 200;
+// Pictures read per slide (the biggest), and the most picture bytes sent in one request
+const SLIDE_IMAGES_MAX = 4;
+const SLIDE_BATCH = 8;
+const SLIDE_BATCH_BYTES = 12 * 1024 * 1024;
+// One picture bigger than this is skipped (the AI request has a size limit)
+const SLIDE_IMAGE_MAX_BYTES = 6 * 1024 * 1024;
+
+/** Picture types the AI can read; others (EMF, WMF, TIFF, GIF) are skipped. */
+const SLIDE_IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+
+interface SlidePicture {
+  mimeType: string;
+  data: Buffer;
+}
+
+interface Slide {
+  number: number;
+  text: string;
+  pictures: SlidePicture[];
+}
+
+/** The text of every <a:t> run, one line per paragraph. */
+const textOfXml = (xml: string) =>
+  tidy(
+    xml
+      .split('</a:p>')
+      .map((paragraph) => [...paragraph.matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>/g)].map((match) => decodeXml(match[1])).join(''))
+      .filter(Boolean)
+      .join('\n')
+  );
+
+/** Resolves "../media/image1.png" against the folder of the part that points to it. */
+const resolvePart = (from: string, target: string) => {
+  if (target.startsWith('/')) return target.slice(1);
+  const parts = from.split('/').slice(0, -1);
+  for (const piece of target.split('/')) {
+    if (piece === '..') parts.pop();
+    else if (piece && piece !== '.') parts.push(piece);
+  }
+  return parts.join('/');
+};
+
+/** A slide's relationships: id to the part it points to. */
+const relationsOf = async (zip: JSZip, partName: string) => {
+  const relsName = partName.replace(/([^/]+)$/, '_rels/$1.rels');
+  const xml = (await zip.file(relsName)?.async('string')) ?? '';
+  const relations = new Map<string, string>();
+  for (const match of xml.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = /\bId="([^"]+)"/.exec(match[0])?.[1];
+    const target = /\bTarget="([^"]+)"/.exec(match[0])?.[1];
+    if (id && target && !/TargetMode="External"/.test(match[0])) relations.set(id, resolvePart(partName, decodeXml(target)));
+  }
+  return relations;
+};
+
+/** Reads slides' pictures with the AI, a few slides per request. */
+const readSlidePictures = async (
+  slides: Slide[],
+  onProgress: (done: number, total: number) => void,
+  signal?: AbortSignal
+): Promise<{ texts: Map<number, string>; tokens: TokenCount }> => {
+  const batches: Slide[][] = [];
+  let batch: Slide[] = [];
+  let bytes = 0;
+  for (const slide of slides) {
+    const size = slide.pictures.reduce((sum, picture) => sum + picture.data.length, 0);
+    if (batch.length && (batch.length >= SLIDE_BATCH || bytes + size > SLIDE_BATCH_BYTES)) {
+      batches.push(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(slide);
+    bytes += size;
+  }
+  if (batch.length) batches.push(batch);
+
+  const texts = new Map<number, string>();
+  let tokens = ZERO_TOKENS;
+  let done = 0;
+
+  const readBatch = async (group: Slide[]) => {
+    const prompt: Part[] = [];
+    group.forEach((slide, index) => {
+      prompt.push({ text: `=== SLIDE ${index + 1} ===${slide.text ? `\nTyped text on this slide:\n${slide.text}` : ''}` });
+      for (const picture of slide.pictures) prompt.push({ inlineData: { mimeType: picture.mimeType, data: picture.data.toString('base64') } });
+    });
+    prompt.push({
+      text:
+        `These are ${group.length} slides of a student's study material, each marked "=== SLIDE n ===" and followed by its pictures. ` +
+        'For each slide, write out all the text shown in its pictures exactly, keeping headings, lists and equations. ' +
+        "Don't repeat the slide's typed text. Describe diagrams, charts or tables in one short line in [square brackets]. " +
+        `Start each slide with a line "=== SLIDE n ===", n from 1 to ${group.length}. ` +
+        'Write [blank] for a slide whose pictures hold no study content (logos, decoration, stock photos). Output nothing else.',
+    });
+
+    const result = await generate({ engine: BACKGROUND_ENGINE, temperature: 0, signal, prompt });
+    const pieces = result.text.split(/^=== SLIDE (\d+) ===\s*$/m);
+    for (let i = 1; i < pieces.length; i += 2) {
+      const slide = group[Number(pieces[i]) - 1];
+      const text = tidy(pieces[i + 1] ?? '').replace(/^\[blank\]$/i, '');
+      if (slide && text) texts.set(slide.number, text);
+    }
+    tokens = addTokens(tokens, result.tokens);
+    done += group.length;
+    onProgress(done, slides.length);
+  };
+
+  for (let i = 0; i < batches.length; i += SCAN_PARALLEL) {
+    await Promise.all(
+      batches.slice(i, i + SCAN_PARALLEL).map((group) =>
+        readBatch(group).catch((error) => {
+          if (signal?.aborted) throw error;
+          // Those slides keep their typed text; the rest still count
+          console.error(`Reading pictures on slides ${group.map((slide) => slide.number).join(', ')} failed:`, error);
+          done += group.length;
+          onProgress(done, slides.length);
+        })
+      )
+    );
+  }
+  return { texts, tokens };
+};
+
+/**
+ * Slides are read for their typed text (free). A slide that is mostly pictures,
+ * like a Canva export where each slide is one image, has the AI read them.
+ */
+const readPptx = async (
+  buffer: Buffer,
+  onProgress: (done: number, total: number) => void,
+  signal?: AbortSignal
+): Promise<ExtractedText> => {
   const zip = await JSZip.loadAsync(buffer);
-  const slides = Object.keys(zip.files)
+  const names = Object.keys(zip.files)
     .map((name) => ({ name, number: Number(/^ppt\/slides\/slide(\d+)\.xml$/.exec(name)?.[1]) }))
     .filter((slide) => slide.number)
     .sort((a, b) => a.number - b.number);
 
-  const pages: string[] = [];
-  for (const slide of slides) {
-    const xml = await zip.files[slide.name].async('string');
-    const paragraphs = xml.split('</a:p>').map((paragraph) =>
-      [...paragraph.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((match) => decodeXml(match[1])).join('')
-    );
-    pages.push(tidy(paragraphs.filter(Boolean).join('\n')));
+  const slides: Slide[] = [];
+  for (const [index, { name }] of names.entries()) {
+    const xml = await zip.files[name].async('string');
+    const relations = await relationsOf(zip, name);
+
+    // SmartArt keeps its words in a separate part the slide points to
+    let text = textOfXml(xml);
+    for (const match of xml.matchAll(/<dgm:relIds\b[^>]*\br:dm="([^"]+)"/g)) {
+      const part = relations.get(match[1]);
+      const diagram = part ? await zip.file(part)?.async('string') : undefined;
+      if (diagram) text = tidy(`${text}\n${textOfXml(diagram)}`);
+    }
+
+    const pictures: SlidePicture[] = [];
+    if (text.length < SLIDE_TEXT_BELOW) {
+      const seen = new Set<string>();
+      for (const match of xml.matchAll(/<a:blip\b[^>]*\br:embed="([^"]+)"/g)) {
+        const part = relations.get(match[1]);
+        const mimeType = SLIDE_IMAGE_TYPES[part?.split('.').pop()?.toLowerCase() ?? ''];
+        if (!part || !mimeType || seen.has(part)) continue;
+        seen.add(part);
+        const data = await zip.file(part)?.async('nodebuffer');
+        if (data && data.length > 2048 && data.length <= SLIDE_IMAGE_MAX_BYTES) pictures.push({ mimeType, data });
+      }
+      pictures.sort((a, b) => b.data.length - a.data.length).splice(SLIDE_IMAGES_MAX);
+    }
+    // Slides keep their order even if the files skip a number
+    slides.push({ number: index + 1, text, pictures });
   }
-  return { unit: 'slide', pages, outline: [], tokens: ZERO_TOKENS };
+
+  const pages = slides.map((slide) => slide.text);
+  const toRead = slides.filter((slide) => slide.pictures.length).slice(0, MAX_SCANNED_PAGES);
+  let tokens = ZERO_TOKENS;
+  if (toRead.length) {
+    // Pictures are a bonus: if reading them fails, the typed text still makes the file usable
+    try {
+      const result = await readSlidePictures(toRead, onProgress, signal);
+      result.texts.forEach((value, number) => {
+        pages[number - 1] = tidy(`${pages[number - 1]}\n\n${value}`);
+      });
+      tokens = result.tokens;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      console.error(`Reading pictures on ${toRead.length} slide(s) failed; using the typed text:`, error);
+    }
+  }
+  return { unit: 'slide', pages, outline: [], tokens, scanned: toRead.length };
 };
 
 /**
  * Pulls the text out of a stored file, page by page. Text PDFs, Word, slides
- * and plain text are read for free; only scanned PDF pages use the AI.
+ * and plain text are read for free; only scanned PDF pages, picture slides and
+ * photos use the AI.
  */
 export const extractText = async (
   buffer: Buffer,
@@ -329,7 +508,7 @@ export const extractText = async (
     case 'pdf':
       return readPdf(buffer, onScanProgress, signal);
     case 'pptx':
-      return readPptx(buffer);
+      return readPptx(buffer, onScanProgress, signal);
     case 'docx': {
       const { value } = await mammoth.extractRawText({ buffer });
       return { unit: 'section', pages: toSections(value), outline: [], tokens: ZERO_TOKENS };

@@ -96,6 +96,7 @@ export interface IMaterial extends Document {
   processedAt: Date | null;
   /** Why processing failed. `UNSUPPORTED` is never retried. */
   error: string | null;
+  readerVersion?: number | null;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -5,7 +5,7 @@ import MaterialChunk from '../../models/materialChunk.model';
 import { IMaterial, ProcessingProgress, TopicMap } from '../../types/library';
 import { downloadObject } from '../storage';
 import { recordUsage } from './energy';
-import { extractText, UnsupportedFileError } from './extract';
+import { extractText, READER_VERSION, UnsupportedFileError } from './extract';
 import { buildTopicMap, locate } from './topicMap';
 import { addTokens, embed } from './vertex';
 
@@ -165,7 +165,7 @@ const run = async (material: IMaterial, fileName: string, userId: string) => {
   } catch (error) {
     const code = error instanceof UnsupportedFileError ? 'UNSUPPORTED' : error instanceof MaterialNotReadyError ? error.code : 'FAILED';
     console.error(`Processing material ${id} failed:`, error);
-    await Material.updateOne({ _id: id }, { $set: { status: 'failed', error: code, progress: null } });
+    await Material.updateOne({ _id: id }, { $set: { status: 'failed', error: code, progress: null, readerVersion: READER_VERSION } });
     throw error;
   }
 };
@@ -190,9 +190,9 @@ export const prepareMaterial = async (
   const current = await Material.findById(materialId);
   if (!current) throw new MaterialNotReadyError('FAILED', 'File not found');
   if (current.status === 'ready') return current;
-  // "No text" is final; an "unsupported" verdict may have come from a misleading
-  // file name, so those are tried again
-  if (current.status === 'failed' && current.error === 'EMPTY') {
+  // "No text" is final for the current reader; an "unsupported" verdict may have
+  // come from a misleading file name, so those are tried again
+  if (current.status === 'failed' && current.error === 'EMPTY' && (current.readerVersion ?? 1) >= READER_VERSION) {
     throw new MaterialNotReadyError(current.error as 'UNSUPPORTED' | 'EMPTY', messageFor(current.error));
   }
 
