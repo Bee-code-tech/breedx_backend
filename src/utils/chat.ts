@@ -7,7 +7,6 @@ import ChatUpload, { ATTACHMENT_KINDS, AttachmentKind, IChatUpload } from '../mo
 import crypto from 'crypto';
 import env from '../config/env';
 import { deleteObject, getObject, createUploadUrl } from './storage';
-import { planFor, storageUsed } from './plan';
 import User from '../models/user.model';
 import { SpaceRole } from '../types/space';
 import { IUser } from '../types/user';
@@ -1223,8 +1222,6 @@ export const startUpload = async (
   if ((kind === 'image' && !mime.startsWith('image/')) || (kind === 'video' && !mime.startsWith('video/'))) {
     throw new ChatError('bad_request');
   }
-  const { limits } = await planFor(userId);
-  if ((await storageUsed(userId)) + size > limits.storageBytes) throw new ChatError('no_storage');
 
   const key = crypto.randomBytes(24).toString('base64url');
   const path = `chat/${spaceId}/${key}`;

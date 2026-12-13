@@ -3,7 +3,6 @@ import { PLAN_LIMITS, PlanId, PlanLimits } from '../config/plans';
 import LibraryFile from '../models/libraryFile.model';
 import Library from '../models/library.model';
 import Space from '../models/space.model';
-import ChatUpload from '../models/chatUpload.model';
 import User from '../models/user.model';
 import { IUser } from '../types/user';
 
@@ -68,12 +67,8 @@ export const storageUsed = async (userId: string, excludeId?: string): Promise<n
     // An upload never finished is cleared after a day; until then it holds its space
     else if (material.status === 'uploading' && Date.now() - material.uploadedAt.getTime() < UPLOAD_HOLD_MS) pending += material.size;
   }
-  // Photos, videos, voice notes and files sent in chats
-  const chatFiles = await ChatUpload.aggregate<{ total: number }>([
-    { $match: { owner } },
-    { $group: { _id: null, total: { $sum: '$size' } } },
-  ]);
-  return [...sizes.values()].reduce((sum, size) => sum + size, 0) + pending + (chatFiles[0]?.total ?? 0);
+  // Files sent in chats don't count: storage is the student's own library
+  return [...sizes.values()].reduce((sum, size) => sum + size, 0) + pending;
 };
 
 /** Everything the frontend needs for the storage bar and the library limit. */
