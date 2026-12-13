@@ -102,6 +102,7 @@ export interface ISpace extends Document {
     live: {
       host: Types.ObjectId;
       topic: string;
+      title?: string;
       startedAt: Date;
       endsAt?: Date | null;
       visibility?: 'members' | 'public';

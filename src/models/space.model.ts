@@ -73,6 +73,8 @@ const spaceSchema = new Schema<ISpace>(
         type: {
           host: { type: Schema.Types.ObjectId, ref: 'User', required: true },
           topic: { type: String, default: '' },
+          // Short label for the live bar (5 words max); AI writes it for long topics
+          title: { type: String, default: '' },
           startedAt: { type: Date, required: true },
           // Optional timer: the session ends itself at this time
           endsAt: { type: Date, default: null },
