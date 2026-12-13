@@ -9,7 +9,7 @@ import { AuthRequest } from '../types/auth';
 import { notify } from '../utils/notify';
 import { activePlan } from '../utils/plan';
 import { sendError, sendSuccess } from '../utils/response';
-import { commissionTotals, dayKey, isId, lastDays, partnerCommissions } from '../utils/partners';
+import { PARTNER_COMMISSION, PARTNER_HOLD_DAYS, dayKey, isId, lastDays } from '../utils/partners';
 
 const PAGE = 25;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -236,29 +236,165 @@ export const adminUpdateUser = async (req: AuthRequest, res: Response, next: Nex
 // GET /admin/partners: every partner and what they've brought in
 export const adminPartners = async (_req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const partners = await User.find({ isPartner: true })
-      .select('firstName lastName email avatar referralCode partnerSince payoutDetails')
-      .sort({ partnerSince: -1 })
-      .lean();
-    const items = await Promise.all(
-      partners.map(async (partner) => {
-        const id = String(partner._id);
-        const commissions = await partnerCommissions(id);
-        return {
-          id,
-          name: `${partner.firstName} ${partner.lastName ?? ''}`.trim(),
-          email: partner.email,
-          avatarUrl: partner.avatar ?? null,
-          code: partner.referralCode ?? null,
-          since: partner.partnerSince ?? null,
-          signups: await User.countDocuments({ referredBy: id }),
-          paid: new Set(commissions.map((item) => item.studentId)).size,
-          money: commissionTotals(commissions),
-          hasPayoutDetails: Boolean(partner.payoutDetails?.accountNumber),
-        };
-      }),
+    const now = Date.now();
+    const monthAgo = now - 30 * DAY_MS;
+    const twoMonthsAgo = now - 60 * DAY_MS;
+    const holdMs = PARTNER_HOLD_DAYS * DAY_MS;
+    // Twelve whole weeks, starting on the Monday 11 weeks back
+    const start = new Date(now);
+    start.setUTCHours(0, 0, 0, 0);
+    start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7) - 11 * 7);
+    const weekOf = (at: Date) => Math.floor((at.getTime() - start.getTime()) / (7 * DAY_MS));
+
+    const [partners, requestRows] = await Promise.all([
+      User.find({ isPartner: true })
+        .select('firstName lastName email avatar referralCode partnerSince payoutDetails country')
+        .sort({ partnerSince: -1 })
+        .lean(),
+      Partnership.find().sort({ createdAt: -1 }).limit(100).lean(),
+    ]);
+    const partnerIds = partners.map((partner) => partner._id);
+
+    // Everyone the partners brought in, and what those students paid
+    const students = partnerIds.length
+      ? await User.find({ referredBy: { $in: partnerIds } })
+          .select('referredBy createdAt')
+          .lean()
+      : [];
+    const payments = students.length
+      ? await Payment.find({ user: { $in: students.map((s) => s._id) }, status: 'paid' })
+          .select('user amount currency paidAt createdAt')
+          .lean()
+      : [];
+    const partnerOf = new Map(students.map((s) => [String(s._id), String(s.referredBy)]));
+
+    type Money = { currency: string; revenue: number; earned: number; pending: number };
+    const round = (value: number) => Math.round(value * 100) / 100;
+    const addMoney = (map: Map<string, Money>, currency: string, paid: number, at: Date) => {
+      const row = map.get(currency) ?? { currency, revenue: 0, earned: 0, pending: 0 };
+      const cut = paid * PARTNER_COMMISSION;
+      row.revenue += paid;
+      if (now - at.getTime() > holdMs) row.earned += cut;
+      else row.pending += cut;
+      map.set(currency, row);
+    };
+    const moneyRows = (map: Map<string, Money>) =>
+      [...map.values()].map((row) => ({
+        currency: row.currency,
+        revenue: round(row.revenue),
+        earned: round(row.earned),
+        pending: round(row.pending),
+      }));
+
+    const weekly = Array.from({ length: 12 }, (_, index) => ({
+      week: new Date(start.getTime() + index * 7 * DAY_MS).toISOString().slice(0, 10),
+      signups: 0,
+      payments: 0,
+    }));
+
+    type Stats = {
+      signups: number;
+      signups30d: number;
+      lastReferralAt: Date | null;
+      paidStudents: Set<string>;
+      money: Map<string, Money>;
+    };
+    const stats = new Map<string, Stats>(
+      partnerIds.map((id) => [
+        String(id),
+        { signups: 0, signups30d: 0, lastReferralAt: null, paidStudents: new Set(), money: new Map() },
+      ]),
     );
-    sendSuccess(res, { items });
+    let signups30d = 0;
+    let signupsPrev30d = 0;
+    for (const student of students) {
+      const row = stats.get(String(student.referredBy));
+      if (!row) continue;
+      const at = student.createdAt.getTime();
+      row.signups += 1;
+      if (at >= monthAgo) {
+        row.signups30d += 1;
+        signups30d += 1;
+      } else if (at >= twoMonthsAgo) signupsPrev30d += 1;
+      if (!row.lastReferralAt || row.lastReferralAt < student.createdAt) row.lastReferralAt = student.createdAt;
+      const week = weekOf(student.createdAt);
+      if (week >= 0 && week < 12) weekly[week].signups += 1;
+    }
+
+    const totals = new Map<string, Money>();
+    const paidStudents = new Set<string>();
+    for (const payment of payments) {
+      const studentId = String(payment.user);
+      const row = stats.get(partnerOf.get(studentId) ?? '');
+      if (!row) continue;
+      const at = payment.paidAt ?? payment.createdAt;
+      row.paidStudents.add(studentId);
+      paidStudents.add(studentId);
+      addMoney(row.money, payment.currency, payment.amount, at);
+      addMoney(totals, payment.currency, payment.amount, at);
+      const week = weekOf(at);
+      if (week >= 0 && week < 12) weekly[week].payments += 1;
+    }
+
+    const items = partners.map((partner) => {
+      const id = String(partner._id);
+      const row = stats.get(id)!;
+      return {
+        id,
+        name: `${partner.firstName} ${partner.lastName ?? ''}`.trim(),
+        email: partner.email,
+        avatarUrl: partner.avatar ?? null,
+        country: partner.country ?? '',
+        code: partner.referralCode ?? null,
+        since: partner.partnerSince ?? null,
+        signups: row.signups,
+        signups30d: row.signups30d,
+        lastReferralAt: row.lastReferralAt,
+        paid: row.paidStudents.size,
+        money: moneyRows(row.money),
+        hasPayoutDetails: Boolean(partner.payoutDetails?.accountNumber),
+      };
+    });
+
+    const weekAgo = now - 7 * DAY_MS;
+    const byType = new Map<string, number>();
+    for (const request of requestRows) byType.set(request.type, (byType.get(request.type) ?? 0) + 1);
+
+    sendSuccess(res, {
+      commission: { rate: PARTNER_COMMISSION, holdDays: PARTNER_HOLD_DAYS },
+      summary: {
+        partners: partners.length,
+        active30d: items.filter((item) => item.signups30d > 0).length,
+        noBank: items.filter((item) => !item.hasPayoutDetails).length,
+        signups: students.length,
+        signups30d,
+        signupsPrev30d,
+        paid: paidStudents.size,
+        payments: payments.filter((payment) => stats.has(partnerOf.get(String(payment.user)) ?? '')).length,
+      },
+      money: moneyRows(totals),
+      weekly,
+      items,
+      requests: {
+        total: await Partnership.countDocuments(),
+        new7d: requestRows.filter((request) => request.createdAt.getTime() >= weekAgo).length,
+        byType: [...byType.entries()]
+          .map(([key, count]) => ({ key, count }))
+          .sort((a, b) => b.count - a.count),
+        items: requestRows.map((request) => ({
+          id: String(request._id),
+          name: request.name,
+          organization: request.organization ?? null,
+          email: request.email,
+          phone: request.phone ?? null,
+          type: request.type,
+          website: request.website ?? null,
+          topic: request.topic ?? null,
+          message: request.message,
+          createdAt: request.createdAt,
+        })),
+      },
+    });
   } catch (error) {
     next(error);
   }
