@@ -13,8 +13,12 @@ const env = {
   JWT_SECRET: process.env.JWT_SECRET,
   // Comma-separated list of frontends allowed to call the API with cookies
   CLIENT_ORIGINS: (process.env.CLIENT_ORIGINS || 'https://breedx.org').split(',').map((origin) => origin.trim()),
-  // Public address of this API; email images load from here
-  API_URL: process.env.API_URL || 'https://api.breedx.org',
+  // Public address of this API; avatars, chat media and email images load from here.
+  // Locally it's this server, so new routes work before they're deployed
+  API_URL: (
+    process.env.API_URL ||
+    (process.env.NODE_ENV === 'production' ? 'https://api.breedx.org' : `http://localhost:${process.env.PORT || '5000'}`)
+  ).replace(/\/$/, ''),
   RESEND_API_KEY: process.env.RESEND_API_KEY || '',
   // Bachs payments. Sandbox by default; a live key needs the live API URL
   BACHS_API_URL: (process.env.BACHS_API_URL || 'https://sandbox-api.bachs.io').replace(/\/$/, ''),

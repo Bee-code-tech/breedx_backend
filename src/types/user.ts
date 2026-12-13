@@ -34,6 +34,10 @@ export interface IUser extends Document {
   password?: string;
   /** Small square photo as a data URL, until we add file storage. */
   avatar?: string;
+  /** Unique @handle, lowercase. Unset until the student picks one. */
+  username?: string;
+  usernameKey?: string;
+  usernameChangedAt?: Date | null;
   authProvider: AuthProvider;
   googleId?: string;
   referralCode?: string;

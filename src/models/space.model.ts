@@ -54,6 +54,35 @@ const spaceSchema = new Schema<ISpace>(
       // Pre-class warm-up quizzes from each class's course materials
       warmups: { type: Boolean, default: true },
     },
+    // Group chat: when onlyAdmins is on, members can read and react but not send
+    chat: { onlyAdmins: { type: Boolean, default: false } },
+    // A member an admin asked to host a brainstorm, and the session while it runs
+    brainstorm: {
+      invite: {
+        type: {
+          user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          invitedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          topic: { type: String, default: '' },
+          at: { type: Date, required: true },
+          status: { type: String, enum: ['pending', 'accepted', 'declined'], default: 'pending' },
+        },
+        default: null,
+        _id: false,
+      },
+      live: {
+        type: {
+          host: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          topic: { type: String, default: '' },
+          startedAt: { type: Date, required: true },
+          // Optional timer: the session ends itself at this time
+          endsAt: { type: Date, default: null },
+          // Who can open the recap link afterwards
+          visibility: { type: String, enum: ['members', 'public'], default: 'members' },
+        },
+        default: null,
+        _id: false,
+      },
+    },
     owner: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     timezone: { type: String, default: 'Africa/Lagos' },
     courses: { type: [courseSchema], default: [] },

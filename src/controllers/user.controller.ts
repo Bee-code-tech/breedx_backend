@@ -1,8 +1,17 @@
 import { Request, Response, NextFunction } from 'express';
+import { Types } from 'mongoose';
 import User from '../models/user.model';
 import { AuthRequest } from '../types/auth';
 import { sendSuccess, sendError } from '../utils/response';
 import { toPublicUser } from '../utils/session';
+import { forgetChatCache } from '../utils/chat';
+import {
+  USERNAME_CHANGE_DAYS,
+  USERNAME_MESSAGES,
+  normalizeUsername,
+  usernameKey,
+  usernameProblem,
+} from '../utils/username';
 
 const MAX_FIELD_LENGTH = 120;
 const MAX_LIST_LENGTH = 20;
@@ -185,6 +194,7 @@ export const updateMe = async (
     }
     await user.save();
 
+    forgetChatCache({ userId: String(user._id) });
     sendSuccess(res, toPublicUser(user), 'Profile updated');
   } catch (error) {
     next(error);
@@ -210,6 +220,7 @@ export const updateAvatar = async (
       return;
     }
 
+    forgetChatCache({ userId: String(user._id) });
     sendSuccess(res, toPublicUser(user), 'Photo updated');
   } catch (error) {
     next(error);
@@ -229,7 +240,106 @@ export const removeAvatar = async (
       return;
     }
 
+    forgetChatCache({ userId: String(user._id) });
     sendSuccess(res, toPublicUser(user), 'Photo removed');
+  } catch (error) {
+    next(error);
+  }
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// GET /api/v1/users/username/check?value=tobi
+export const checkUsername = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const username = normalizeUsername(req.query.value);
+    const problem = usernameProblem(username);
+    if (problem) {
+      sendSuccess(res, { username, available: false, reason: problem, message: USERNAME_MESSAGES[problem] });
+      return;
+    }
+    const owner = await User.findOne({ usernameKey: usernameKey(username) }).select('_id').lean();
+    const available = !owner || String(owner._id) === req.user?.id;
+    sendSuccess(res, {
+      username,
+      available,
+      reason: available ? null : 'taken',
+      message: available ? null : USERNAME_MESSAGES.taken,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/v1/users/me/username
+export const setUsername = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const username = normalizeUsername(req.body?.username);
+    const problem = usernameProblem(username);
+    if (problem) {
+      sendError(res, USERNAME_MESSAGES[problem], 400);
+      return;
+    }
+    const user = await User.findById(req.user?.id).select('+password');
+    if (!user) {
+      sendError(res, 'User not found', 404);
+      return;
+    }
+    if (user.username === username) {
+      sendSuccess(res, toPublicUser(user), 'Username saved');
+      return;
+    }
+    // The first pick is free; after that, one change a month
+    if (user.username && user.usernameChangedAt && user.usernameKey !== usernameKey(username)) {
+      const nextChange = user.usernameChangedAt.getTime() + USERNAME_CHANGE_DAYS * DAY_MS;
+      if (nextChange > Date.now()) {
+        const days = Math.ceil((nextChange - Date.now()) / DAY_MS);
+        sendError(res, `You can change your username again in ${days} day${days === 1 ? '' : 's'}`, 429);
+        return;
+      }
+    }
+    const hadOne = Boolean(user.username);
+    // Only the case changed ("tobi" → "Tobi"): no wait, it's still their name
+    const sameName = user.usernameKey === usernameKey(username);
+    user.username = username;
+    user.usernameKey = usernameKey(username);
+    if (hadOne && !sameName) user.usernameChangedAt = new Date();
+    try {
+      await user.save();
+    } catch (error) {
+      // Two people picked it at the same moment: the unique index decides
+      if ((error as { code?: number }).code === 11000) {
+        sendError(res, USERNAME_MESSAGES.taken, 409);
+        return;
+      }
+      throw error;
+    }
+    forgetChatCache({ userId: String(user._id) });
+    sendSuccess(res, toPublicUser(user), 'Username saved');
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/users/:id/avatar — public, so notifications and <img> can load it
+export const avatarImage = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    if (!Types.ObjectId.isValid(id)) {
+      res.status(404).end();
+      return;
+    }
+    const user = await User.findById(id).select('avatar').lean();
+    const match = user?.avatar?.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/);
+    if (!match) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', match[1]);
+    // The URL carries a version that changes with the photo
+    res.setHeader('Cache-Control', req.query.v ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.send(Buffer.from(match[2], 'base64'));
   } catch (error) {
     next(error);
   }

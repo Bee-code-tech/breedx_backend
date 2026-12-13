@@ -11,6 +11,9 @@ export interface IAnnouncement {
   /** Sent even in quiet hours, and marked in the tab. */
   important: boolean;
   pinned: boolean;
+  /** One per person; reacting again swaps it. */
+  reactions: { user: Types.ObjectId; emoji: string }[];
+  replyCount: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -25,6 +28,11 @@ const announcementSchema = new Schema<IAnnouncement>(
     body: { type: String, required: true, trim: true },
     important: { type: Boolean, default: false },
     pinned: { type: Boolean, default: false },
+    reactions: {
+      type: [{ user: { type: Schema.Types.ObjectId, required: true }, emoji: { type: String, required: true }, _id: false }],
+      default: [],
+    },
+    replyCount: { type: Number, default: 0 },
   },
   { timestamps: true }
 );

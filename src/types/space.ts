@@ -88,6 +88,25 @@ export interface ISpace extends Document {
   imageUrl?: string | null;
   privacy: SpacePrivacy;
   rules: ISpaceRules;
+  /** Group chat settings. */
+  chat?: { onlyAdmins: boolean };
+  /** Brainstorm in the group chat: who's asked to host, and the live session. */
+  brainstorm?: {
+    invite: {
+      user: Types.ObjectId;
+      invitedBy: Types.ObjectId;
+      topic: string;
+      at: Date;
+      status: 'pending' | 'accepted' | 'declined';
+    } | null;
+    live: {
+      host: Types.ObjectId;
+      topic: string;
+      startedAt: Date;
+      endsAt?: Date | null;
+      visibility?: 'members' | 'public';
+    } | null;
+  };
   owner: Types.ObjectId;
   /** IANA zone the timetable's times are in, e.g. Africa/Lagos. */
   timezone: string;
@@ -120,6 +139,11 @@ export interface ISpaceMember extends Document {
   schedulePrefs?: Partial<Record<ScheduleEntryKind, { home?: boolean; remind?: boolean }>>;
   /** Courses they don't take: no warm-ups for these. */
   mutedCourses?: Types.ObjectId[];
+  /** Newest chat message this member has seen, and the newest that reached one of their devices. */
+  chatReadId?: Types.ObjectId | null;
+  chatDeliveredId?: Types.ObjectId | null;
+  /** No chat pushes until then (far future = always). Mentions and replies still come through. */
+  chatMutedUntil?: Date | null;
   joinedAt: Date;
 }
 

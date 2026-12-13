@@ -1,5 +1,8 @@
 import { Router } from 'express';
 import { adminOverview, adminPartners, adminUpdateUser, adminUserInsights, adminUsers } from '../controllers/admin.controller';
+import { adminPayments, adminRevenue } from '../controllers/revenue.controller';
+import { adminAi } from '../controllers/aiAdmin.controller';
+import { engagementHabits, engagementLearning, engagementLibrary, engagementSpaces } from '../controllers/engagement.controller';
 import { protect } from '../middleware/auth';
 import { requireAdmin } from '../middleware/roles';
 
@@ -11,5 +14,12 @@ router.get('/users/insights', adminUserInsights);
 router.get('/users', adminUsers);
 router.patch('/users/:id', adminUpdateUser);
 router.get('/partners', adminPartners);
+router.get('/revenue', adminRevenue);
+router.get('/payments', adminPayments);
+router.get('/ai', adminAi);
+router.get('/engagement/habits', engagementHabits);
+router.get('/engagement/learning', engagementLearning);
+router.get('/engagement/spaces', engagementSpaces);
+router.get('/engagement/library', engagementLibrary);
 
 export default router;

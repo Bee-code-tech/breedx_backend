@@ -1,7 +1,7 @@
 import { Document, Types } from 'mongoose';
 import { AiModelId } from '../config/models';
 
-export const AI_FEATURES = ['processing', 'find', 'ask', 'study', 'simplify', 'quiz', 'flashcards'] as const;
+export const AI_FEATURES = ['processing', 'find', 'ask', 'study', 'simplify', 'quiz', 'flashcards', 'brainstorm'] as const;
 
 export type AiFeature = (typeof AI_FEATURES)[number];
 

@@ -24,11 +24,19 @@ export type PushMessage = {
   kind?: string;
   /** Time-sensitive: a stronger buzz, and it stays on screen until handled. */
   urgent?: boolean;
+  /** A picture for the notification, e.g. the sender's photo. Falls back to the app icon. */
+  icon?: string;
+  /** Shows without a buzz or sound, e.g. a burst of chat messages or quiet hours. */
+  silent?: boolean;
 };
 
 // Sends to every device these people allowed. Devices that unsubscribed are
 // removed. Never throws: a failed push only gets logged
-export const pushToUsers = async (userIds: (string | Types.ObjectId)[], message: PushMessage): Promise<void> => {
+export const pushToUsers = async (
+  userIds: (string | Types.ObjectId)[],
+  message: PushMessage,
+  options: { ttl?: number; urgency?: 'very-low' | 'low' | 'normal' | 'high' } = {}
+): Promise<void> => {
   if (!pushEnabled || !userIds.length) return;
   try {
     const subscriptions = await PushSubscription.find({ user: { $in: userIds } }).lean();
@@ -37,7 +45,8 @@ export const pushToUsers = async (userIds: (string | Types.ObjectId)[], message:
       subscriptions.map(async (subscription) => {
         try {
           await webpush.sendNotification({ endpoint: subscription.endpoint, keys: subscription.keys }, payload, {
-            TTL: 60 * 60,
+            TTL: options.ttl ?? 60 * 60,
+            ...(options.urgency && { urgency: options.urgency }),
           });
         } catch (error) {
           const status = (error as { statusCode?: number }).statusCode;

@@ -1,4 +1,5 @@
 import path from 'path';
+import { devUpload, serveChatMedia } from './controllers/chat.controller';
 import express, { Application } from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
@@ -26,6 +27,7 @@ import referralRoutes from './routes/referral.routes';
 import notificationRoutes from './routes/notification.routes';
 import partnerRoutes from './routes/partner.routes';
 import adminRoutes from './routes/admin.routes';
+import brainstormRoutes from './routes/brainstorm.routes';
 import tutorRoutes from './routes/tutor.routes';
 
 // Middleware imports
@@ -56,6 +58,13 @@ if (env.NODE_ENV !== 'test') {
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', env: env.NODE_ENV });
 });
+
+// ── Chat files ─────────────────────────────────────────────────────────────────
+// Photos, videos, voice notes and files sent in chats, by their random key
+app.get('/api/v1/chat-media/:key', serveChatMedia);
+app.head('/api/v1/chat-media/:key', serveChatMedia);
+// Local storage mode only (tests, offline dev): stands in for Google's upload URL
+app.put('/api/v1/dev-upload/:token', devUpload);
 
 // ── Email images ───────────────────────────────────────────────────────────────
 // Loaded by email apps from other sites, so they need the relaxed policy
@@ -89,6 +98,7 @@ app.use('/api/v1/notifications', notificationRoutes);
 app.use('/api/v1/tutor', tutorRoutes);
 app.use('/api/v1/partner', partnerRoutes);
 app.use('/api/v1/admin', adminRoutes);
+app.use('/api/v1/brainstorms', brainstormRoutes);
 
 // ── Global error handler (must be last) ───────────────────────────────────────
 app.use(errorHandler);

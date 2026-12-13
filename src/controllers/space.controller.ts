@@ -1,5 +1,6 @@
 import { Response, NextFunction } from 'express';
 import { Types } from 'mongoose';
+import { chatMemberChanged, chatMemberJoined, chatMemberLeft, chatSpaceDeleted } from '../utils/chat';
 import Space from '../models/space.model';
 import Announcement from '../models/announcement.model';
 import ScheduleEntry from '../models/scheduleEntry.model';
@@ -285,6 +286,7 @@ export const createSpace = async (req: AuthRequest, res: Response, next: NextFun
     if (!space) return sendError(res, "We couldn't create that space. Try again", 500);
 
     await SpaceMember.create({ space: space._id, user: userId, role: 'owner', status: 'active' });
+    chatMemberJoined(userId, String(space._id));
     await respondSpace(res, space, userId, 'owner', 'Space created', 201);
   } catch (error) {
     next(error);
@@ -374,6 +376,7 @@ export const deleteSpace = async (req: AuthRequest, res: Response, next: NextFun
       ScheduleEntry.deleteMany({ space: found.space._id }),
       Announcement.deleteMany({ space: found.space._id }),
       found.space.deleteOne(),
+      chatSpaceDeleted(String(found.space._id)),
     ]);
     sendSuccess(res, null, 'Space deleted');
   } catch (error) {
@@ -392,6 +395,7 @@ export const leaveSpace = async (req: AuthRequest, res: Response, next: NextFunc
       // Their private study timetable goes with them
       ScheduleEntry.deleteMany({ space: found.space._id, kind: 'study', owner: found.userId }),
     ]);
+    chatMemberLeft(found.userId, String(found.space._id));
     sendSuccess(res, null, 'You left the space');
     void notifySpace(found.space, found.userId, {
       kind: 'space-left',
@@ -498,6 +502,7 @@ export const joinSpace = async (req: AuthRequest, res: Response, next: NextFunct
     } else {
       membership = await SpaceMember.create({ space: space._id, user: userId, role: 'member', status: 'active' });
     }
+    chatMemberJoined(userId, String(space._id));
     await respondSpace(res, space, userId, membership.role, `You joined ${space.name}`, 201);
 
     // Owners and admins hear about new members, a day's worth in one notification
@@ -624,6 +629,7 @@ export const setMemberRole = async (req: AuthRequest, res: Response, next: NextF
     if (!target || target.role === 'owner') return sendError(res, 'Member not found', 404);
     target.role = role;
     await target.save();
+    if (target.user) chatMemberChanged(String(target.user), String(space._id));
     await respondSpace(res, space, userId, membership.role, 'Role updated');
     const promoted = target.user ? await User.findById(target.user).select('firstName lastName').lean() : null;
     void notifySpace(space, userId, {
@@ -658,6 +664,7 @@ export const removeMember = async (req: AuthRequest, res: Response, next: NextFu
       target.deleteOne(),
       target.user ? ScheduleEntry.deleteMany({ space: space._id, kind: 'study', owner: target.user }) : null,
     ]);
+    if (target.user) chatMemberLeft(String(target.user), String(space._id));
     await respondSpace(res, space, userId, membership.role, 'Member removed');
     if (target.status === 'active' && target.user) {
       const gone = await User.findById(target.user).select('firstName lastName').lean();

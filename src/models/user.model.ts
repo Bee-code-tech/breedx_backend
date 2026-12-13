@@ -33,6 +33,11 @@ const userSchema = new Schema<IUser>(
       select: false,
     },
     avatar: String,
+    // @handle shown in chats and notifications. Unset until the student picks one
+    // Shown as typed ("Tobi_✨"); usernameKey keeps it unique whatever the case
+    username: { type: String, trim: true },
+    usernameKey: { type: String, unique: true, sparse: true },
+    usernameChangedAt: { type: Date, default: null },
     authProvider: {
       type: String,
       enum: ['local', 'google'],

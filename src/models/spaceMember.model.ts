@@ -13,6 +13,9 @@ const spaceMemberSchema = new Schema<ISpaceMember>(
     schedulePrefs: { type: Schema.Types.Mixed, default: undefined },
     // Courses this member doesn't take (electives): no warm-ups for them
     mutedCourses: { type: [Schema.Types.ObjectId], default: [] },
+    chatReadId: { type: Schema.Types.ObjectId, default: null },
+    chatDeliveredId: { type: Schema.Types.ObjectId, default: null },
+    chatMutedUntil: { type: Date, default: null },
   },
   { timestamps: true }
 );

@@ -70,6 +70,8 @@ export const toPublicUser = (user: IUser) => ({
   lastName: user.lastName,
   email: user.email,
   avatarUrl: user.avatar ?? null,
+  username: user.username ?? null,
+  usernameChangedAt: user.usernameChangedAt ?? null,
   // Only true when the query selected +password; getMe does
   hasPassword: Boolean(user.password) || user.authProvider === 'local',
   country: user.country,

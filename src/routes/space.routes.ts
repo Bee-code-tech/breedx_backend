@@ -38,9 +38,43 @@ import {
 import {
   createAnnouncement,
   deleteAnnouncement,
+  deleteReply,
   listAnnouncements,
+  listReplies,
+  postReply,
+  reactToAnnouncement,
   updateAnnouncement,
 } from '../controllers/announcement.controller';
+import {
+  activityClose,
+  activityIdea,
+  activityIdeaVote,
+  activityVote,
+  brainstormCancel,
+  brainstormPoll,
+  brainstormPrompt,
+  brainstormSuggest,
+  brainstormEnd,
+  brainstormList,
+  brainstormInvite,
+  brainstormRespond,
+  brainstormStart,
+  getChat,
+  getChatInbox,
+  getChatMembers,
+  getChatPeople,
+  getUnreadChats,
+  muteChat,
+  openDirect,
+  patchChatMessage,
+  postChatMessage,
+  reactChatMessage,
+  readChat,
+  removeChatMessage,
+  startChatUpload,
+  syncChat,
+  updateChatSettings,
+} from '../controllers/chat.controller';
 import { protect } from '../middleware/auth';
 import { refreshLimiter } from '../middleware/rateLimit';
 
@@ -55,6 +89,10 @@ router.use(protect);
 router.get('/', listSpaces);
 router.post('/', refreshLimiter, createSpace);
 router.get('/invite/:code', previewInvite);
+router.get('/chat/unread', getUnreadChats);
+router.get('/chat/inbox', getChatInbox);
+router.get('/chat/people', getChatPeople);
+router.post('/chat/direct', openDirect);
 router.post('/invite/:code/join', refreshLimiter, joinSpace);
 
 router.get('/:slug', getSpace);
@@ -83,6 +121,36 @@ router.get('/:slug/announcements', listAnnouncements);
 router.post('/:slug/announcements', refreshLimiter, createAnnouncement);
 router.patch('/:slug/announcements/:id', updateAnnouncement);
 router.delete('/:slug/announcements/:id', deleteAnnouncement);
+router.put('/:slug/announcements/:id/reaction', reactToAnnouncement);
+router.get('/:slug/announcements/:id/replies', listReplies);
+router.post('/:slug/announcements/:id/replies', postReply);
+router.delete('/:slug/announcements/:id/replies/:replyId', deleteReply);
+
+// Group chat. Live traffic goes over Socket.IO; these load history and stand in when it's down
+router.get('/:slug/chat', getChat);
+router.get('/:slug/chat/members', getChatMembers);
+router.get('/:slug/chat/sync', syncChat);
+router.get('/:slug/chat/brainstorms', brainstormList);
+router.post('/:slug/chat/messages', postChatMessage);
+router.patch('/:slug/chat/messages/:id', patchChatMessage);
+router.delete('/:slug/chat/messages/:id', removeChatMessage);
+router.put('/:slug/chat/messages/:id/reaction', reactChatMessage);
+router.post('/:slug/chat/read', readChat);
+router.patch('/:slug/chat/settings', updateChatSettings);
+router.put('/:slug/chat/mute', muteChat);
+router.post('/:slug/chat/uploads', startChatUpload);
+router.post('/:slug/chat/brainstorm/invite', brainstormInvite);
+router.post('/:slug/chat/brainstorm/respond', brainstormRespond);
+router.post('/:slug/chat/brainstorm/start', brainstormStart);
+router.post('/:slug/chat/brainstorm/end', brainstormEnd);
+router.post('/:slug/chat/brainstorm/polls', brainstormPoll);
+router.post('/:slug/chat/brainstorm/prompts', brainstormPrompt);
+router.post('/:slug/chat/brainstorm/suggest', brainstormSuggest);
+router.post('/:slug/chat/activity/:messageId/vote', activityVote);
+router.post('/:slug/chat/activity/:messageId/ideas', activityIdea);
+router.post('/:slug/chat/activity/:messageId/ideas/:ideaId/vote', activityIdeaVote);
+router.post('/:slug/chat/activity/:messageId/close', activityClose);
+router.delete('/:slug/chat/brainstorm/invite', brainstormCancel);
 
 router.get('/:slug/schedule', getSchedule);
 router.post('/:slug/schedule', addEntry);
