@@ -115,24 +115,53 @@ export const adminOverview = async (_req: AuthRequest, res: Response, next: Next
 export const adminUsers = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
+    const size = [10, 25, 50, 100].includes(Number(req.query.pageSize)) ? Number(req.query.pageSize) : PAGE;
     const q = String(req.query.q ?? '').trim();
+    const now = new Date();
+    const paidNow = { plan: { $ne: 'free' }, planExpiresAt: { $gt: now } };
+
     const filter: Record<string, unknown> = {};
+    const and: Record<string, unknown>[] = [];
     if (q) {
       const pattern = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ firstName: pattern }, { lastName: pattern }, { email: pattern }];
+      and.push({ $or: [{ firstName: pattern }, { lastName: pattern }, { email: pattern }, { 'academicProfile.school': pattern }] });
     }
     if (req.query.filter === 'partner') filter.isPartner = true;
     if (req.query.filter === 'admin') filter.role = 'admin';
-    if (req.query.filter === 'paid') Object.assign(filter, { plan: { $ne: 'free' }, planExpiresAt: { $gt: new Date() } });
+    if (req.query.filter === 'paid') Object.assign(filter, paidNow);
+    const plan = String(req.query.plan ?? '');
+    if (plan === 'free') and.push({ $or: [{ plan: 'free' }, { planExpiresAt: { $lte: now } }, { planExpiresAt: null }] });
+    if (plan === 'scholar' || plan === 'elite') Object.assign(filter, { plan, planExpiresAt: { $gt: now } });
+    const country = String(req.query.country ?? '');
+    if (/^[A-Za-z]{2}$/.test(country)) filter.country = country.toUpperCase();
+    if (req.query.setup === 'done') filter.onboardingStatus = 'complete';
+    if (req.query.setup === 'pending') filter.onboardingStatus = { $ne: 'complete' };
+    if (and.length) filter.$and = and;
 
-    const [users, total] = await Promise.all([
+    const sort: Record<string, 1 | -1> =
+      req.query.sort === 'oldest' ? { createdAt: 1 } : req.query.sort === 'name' ? { firstName: 1, lastName: 1 } : { createdAt: -1 };
+
+    const weekAgo = new Date(now.getTime() - 7 * DAY_MS);
+    const [users, total, all, paid, partners, admins, pendingSetup, new7d, countries] = await Promise.all([
       User.find(filter)
-        .select('firstName lastName email avatar role isPartner plan planExpiresAt createdAt country academicProfile.school academicProfile.level onboardingStatus')
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * PAGE)
-        .limit(PAGE)
+        .select('firstName lastName email avatar role isPartner plan planExpiresAt createdAt country academicProfile.school academicProfile.level onboardingStatus isVerified authProvider')
+        .sort(sort)
+        .skip((page - 1) * size)
+        .limit(size)
         .lean(),
       User.countDocuments(filter),
+      User.countDocuments(),
+      User.countDocuments(paidNow),
+      User.countDocuments({ isPartner: true }),
+      User.countDocuments({ role: 'admin' }),
+      User.countDocuments({ onboardingStatus: { $ne: 'complete' } }),
+      User.countDocuments({ createdAt: { $gte: weekAgo } }),
+      User.aggregate<{ _id: string; count: number }>([
+        { $match: { country: { $nin: [null, ''] } } },
+        { $group: { _id: '$country', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 40 },
+      ]),
     ]);
     const seen = await Session.aggregate<{ _id: unknown; at: Date }>([
       { $match: { user: { $in: users.map((user) => user._id) } } },
@@ -150,6 +179,8 @@ export const adminUsers = async (req: AuthRequest, res: Response, next: NextFunc
         school: user.academicProfile?.school ?? null,
         level: user.academicProfile?.level ?? null,
         onboarded: user.onboardingStatus === 'complete',
+        verified: Boolean(user.isVerified),
+        provider: user.authProvider,
         role: user.role,
         isPartner: Boolean(user.isPartner),
         plan: activePlan(user),
@@ -158,7 +189,9 @@ export const adminUsers = async (req: AuthRequest, res: Response, next: NextFunc
       })),
       total,
       page,
-      pageSize: PAGE,
+      pageSize: size,
+      counts: { all, paid, partner: partners, admin: admins, pendingSetup, new7d },
+      countries: countries.map((row) => ({ key: row._id, count: row.count })),
     });
   } catch (error) {
     next(error);
@@ -313,6 +346,16 @@ export const adminUserInsights = async (_req: AuthRequest, res: Response, next: 
       User.countDocuments({ 'learningStyle.approach': { $nin: [null, ''] } }),
     ]);
 
+    const [paid, before, latest] = await Promise.all([
+      User.countDocuments({ plan: { $ne: 'free' }, planExpiresAt: { $gt: new Date() } }),
+      User.countDocuments({ createdAt: { $lt: start } }),
+      User.find()
+        .select('firstName lastName avatar country academicProfile.school academicProfile.level createdAt authProvider')
+        .sort({ createdAt: -1 })
+        .limit(6)
+        .lean(),
+    ]);
+
     const weekly = Array.from({ length: 12 }, (_, index) => ({
       week: new Date(start.getTime() + index * WEEK_MS).toISOString().slice(0, 10),
       signups: 0,
@@ -336,6 +379,19 @@ export const adminUserInsights = async (_req: AuthRequest, res: Response, next: 
         lapsed: Math.max(0, everSeen.length - activeMonth.length),
       },
       weekly,
+      // Students who had already joined before the first week shown, for a running total
+      before,
+      paid,
+      recent: latest.map((user) => ({
+        id: String(user._id),
+        name: `${user.firstName} ${user.lastName ?? ''}`.trim(),
+        avatarUrl: user.avatar ?? null,
+        country: user.country ?? '',
+        school: user.academicProfile?.school ?? null,
+        level: user.academicProfile?.level ?? null,
+        provider: user.authProvider,
+        createdAt: user.createdAt,
+      })),
       devices: devices.map((row) => ({ key: row._id || 'unknown', count: row.count })),
       academic: { levels, programmes, faculties, interests },
       style: { answered: styled, approach, time, preference, planning, barriers },
