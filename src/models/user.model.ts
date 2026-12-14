@@ -78,6 +78,7 @@ const userSchema = new Schema<IUser>(
     aiEnergy: { type: Number, default: null },
     aiEnergyAt: { type: Date, default: null },
     aiReserve: { type: Number, default: 0 },
+    aiTanks: { type: Schema.Types.Mixed, default: {} },
     // Sent by the app; streak days and weeks are counted in it
     timezone: { type: String, default: null },
     warmups: { type: Boolean, default: true },

@@ -19,11 +19,14 @@ const aiSessionSchema = new Schema<IAiSession>(
     messageCount: { type: Number, default: 0 },
     energyUsed: { type: Number, default: 0 },
     lastMessageAt: { type: Date, default: Date.now },
+    shareCode: { type: String, default: null },
+    sharedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
 
 aiSessionSchema.index({ owner: 1, mode: 1, lastMessageAt: -1 });
+aiSessionSchema.index({ shareCode: 1 }, { unique: true, partialFilterExpression: { shareCode: { $type: 'string' } } });
 
 const AiSession = model<IAiSession>('AiSession', aiSessionSchema);
 export default AiSession;

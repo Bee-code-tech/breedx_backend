@@ -125,8 +125,11 @@ export const adminRevenue = async (_req: AuthRequest, res: Response, next: NextF
       const amount = payment.amount;
       const fresh = !seen.has(userId);
       seen.add(userId);
-      latest.set(userId, payment);
-      history.set(userId, [...(history.get(userId) ?? []), payment]);
+      // Subscriptions come from plan payments; top-ups are one-off money
+      if (payment.kind !== 'topup') {
+        latest.set(userId, payment);
+        history.set(userId, [...(history.get(userId) ?? []), payment]);
+      }
       money.payers.add(userId);
 
       money.allTime.total += amount;
@@ -153,8 +156,8 @@ export const adminRevenue = async (_req: AuthRequest, res: Response, next: NextF
         day.count += 1;
       }
 
-      tally(money.plans, payment.plan, amount);
-      tally(money.periods, payment.period, amount);
+      tally(money.plans, payment.plan ?? 'topup', amount);
+      tally(money.periods, payment.period ?? 'topup', amount);
       tally(money.regions, payment.region || 'ng', amount);
       const user = payerOf.get(userId);
       tally(money.countries, (user?.country || '').toUpperCase() || '??', amount);
@@ -190,12 +193,15 @@ export const adminRevenue = async (_req: AuthRequest, res: Response, next: NextF
       return row;
     };
     for (const [userId, payment] of latest) {
-      const end = endOf(payment.paidAt ?? payment.createdAt, payment.period);
+      // Plan payments only (see above), so plan and period are set
+      const plan = payment.plan as string;
+      const period = payment.period as BillingPeriod;
+      const end = endOf(payment.paidAt ?? payment.createdAt, period);
       if (end.getTime() > nowMs) {
         const row = subsOf(payment.currency);
-        row.mrr += payment.amount / (PERIOD_MONTHS[payment.period] ?? 1);
+        row.mrr += payment.amount / (PERIOD_MONTHS[period] ?? 1);
         row.active += 1;
-        row.byPlan.set(payment.plan, (row.byPlan.get(payment.plan) ?? 0) + 1);
+        row.byPlan.set(plan, (row.byPlan.get(plan) ?? 0) + 1);
         if (end <= inMonth) {
           row.upcoming += 1;
           row.upcomingValue += payment.amount;
@@ -204,7 +210,7 @@ export const adminRevenue = async (_req: AuthRequest, res: Response, next: NextF
       // Every period that ended in the last 30 days, and whether they paid again
       const list = history.get(userId) ?? [];
       list.forEach((item, index) => {
-        const ended = endOf(item.paidAt ?? item.createdAt, item.period);
+        const ended = endOf(item.paidAt ?? item.createdAt, item.period as BillingPeriod);
         if (ended >= monthAgo && ended <= now) {
           const row = subsOf(item.currency);
           row.ended += 1;

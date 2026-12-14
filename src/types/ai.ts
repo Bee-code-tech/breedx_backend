@@ -62,6 +62,9 @@ export interface IAiSession extends Document {
   messageCount: number;
   energyUsed: number;
   lastMessageAt: Date;
+  /** Public link /c/:code, showing the chat as it was at `sharedAt`. Null when not shared. */
+  shareCode?: string | null;
+  sharedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }

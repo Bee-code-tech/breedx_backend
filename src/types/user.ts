@@ -56,6 +56,8 @@ export interface IUser extends Document {
   aiEnergyAt: Date | null;
   /** Bought top-ups. Used only when the tank is empty, and never expire. */
   aiReserve: number;
+  /** Each model's tank as of `at`; it refills from there. Missing means full. */
+  aiTanks?: Record<string, { level: number; at: Date }>;
   /** IANA timezone from the app (e.g. Africa/Lagos), for streaks and "this week". */
   timezone: string | null;
   /** Pre-class warm-up quizzes, on unless turned off. */

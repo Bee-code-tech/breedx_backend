@@ -7,9 +7,11 @@ import { recordUsage } from './energy';
 import { generate } from './vertex';
 
 /** Recent messages sent in full with every question. Older ones are summarised. */
-export const HISTORY_WINDOW = 10;
+export const HISTORY_WINDOW = 6;
 // Summarise once this many messages are waiting beyond the window, so it runs now and then, not every turn
-const SUMMARY_SLACK = 6;
+const SUMMARY_SLACK = 4;
+// Long answers are cut down when sent back as history; the summary keeps the gist
+const HISTORY_ANSWER_CHARS = 2_000;
 const GENERAL_MARKER = 'From general knowledge:';
 
 const STYLE: Record<AiModelId, string> = {
@@ -108,8 +110,11 @@ export const historyFor = async (session: IAiSession) => {
   for (const message of messages) {
     const role = message.role === 'user' ? 'user' : 'model';
     const last = turns[turns.length - 1];
-    if (last?.role === role) last.text += `\n\n${message.content}`;
-    else if (turns.length || role === 'user') turns.push({ role, text: message.content });
+    const text = role === 'model' && message.content.length > HISTORY_ANSWER_CHARS
+      ? `${message.content.slice(0, HISTORY_ANSWER_CHARS)}…`
+      : message.content;
+    if (last?.role === role) last.text += `\n\n${text}`;
+    else if (turns.length || role === 'user') turns.push({ role, text });
   }
   return turns;
 };

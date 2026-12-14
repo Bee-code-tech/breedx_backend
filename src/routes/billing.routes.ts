@@ -1,5 +1,13 @@
 import { Router } from 'express';
-import { bachsWebhook, checkCoupon, getBilling, getPayment, getUsage, startCheckout } from '../controllers/billing.controller';
+import {
+  bachsWebhook,
+  checkCoupon,
+  getBilling,
+  getPayment,
+  getUsage,
+  startCheckout,
+  startTopUp,
+} from '../controllers/billing.controller';
 import { protect } from '../middleware/auth';
 
 const router = Router();
@@ -12,6 +20,7 @@ router.get('/', getBilling);
 router.get('/usage', getUsage);
 router.post('/coupon', checkCoupon);
 router.post('/checkout', startCheckout);
+router.post('/topup', startTopUp);
 router.get('/payments/:id', getPayment);
 
 export default router;

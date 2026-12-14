@@ -38,9 +38,27 @@ export const PLAN_PRICES: Record<PriceRegion, Record<PaidPlan, Record<BillingPer
  */
 /** `pages: null` is unlimited. */
 export const MONTHLY_ALLOWANCE: Record<PlanId, { tokens: number; pages: number | null; scanned: number }> = {
-  free: { tokens: 300_000, pages: 1_500, scanned: 0 },
-  scholar: { tokens: 1_500_000, pages: 10_000, scanned: 200 },
-  elite: { tokens: 4_000_000, pages: null, scanned: 1_000 },
+  // Every model's daily refill × 30 (config/plans.ts)
+  free: { tokens: 3_300_000, pages: 1_500, scanned: 0 },
+  scholar: { tokens: 14_700_000, pages: 10_000, scanned: 200 },
+  elite: { tokens: 41_400_000, pages: null, scanned: 1_000 },
+};
+
+/**
+ * Pay as you go: one top-up adds this much AI energy to the student's reserve,
+ * which is used when the tank is empty and never expires. Keep in step with the
+ * frontend's TOKEN_TOP_UP in lib/pricing.ts.
+ */
+export const TOP_UP_ENERGY = 200_000;
+export const TOP_UP_PRICE: Record<PriceRegion, number> = { ng: 500, emerging: 0.49, developed: 0.99 };
+/** How many top-ups can be bought at once. */
+export const TOP_UP_PACKS = [1, 3, 5] as const;
+
+export const topUpQuote = (packs: number, region: PriceRegion) => {
+  const currency = REGION_CURRENCY[region];
+  const unit = currency === 'NGN' ? 1 : 100;
+  const total = Math.round(TOP_UP_PRICE[region] * packs * unit) / unit;
+  return { packs, energy: TOP_UP_ENERGY * packs, price: total, total, currency, region };
 };
 
 /** How long each period lasts. */

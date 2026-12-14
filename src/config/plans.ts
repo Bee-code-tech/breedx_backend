@@ -1,3 +1,4 @@
+import type { AiModelId } from './models';
 // What each plan allows. Storage and libraries are account-wide: a student can
 // put all their storage in one library or spread it across them.
 export const PLAN_IDS = ['free', 'scholar', 'elite'] as const;
@@ -13,7 +14,8 @@ export interface PlanLimits {
   maxFileBytes: number;
   /** How many spaces the student can own. Joining others' spaces is free. */
   spaces: number | null;
-  ai: AiAllowance;
+  /** Each model has its own tank, so using up one leaves the others untouched. Missing = locked. */
+  ai: Partial<Record<AiModelId, AiAllowance>>;
   quizzes: QuizAllowance;
   /** Characters a day read aloud in a human voice (cached clips are free). Then the phone's own voice. */
   speechPerDay: number;
@@ -41,11 +43,11 @@ export interface QuizAllowance {
 /**
  * AI energy works like a tank that refills a little every moment. Students can
  * save up for a heavy study night, and an empty tank means hours of waiting,
- * never a month. One unit of energy is one token on Vega; stronger models
- * drain it faster (see config/models.ts).
+ * never a month. Each model has its own tank; one unit of energy is one token
+ * the model writes (what it reads counts half).
  */
 export interface AiAllowance {
-  /** Most energy the tank holds, about three days of refills. */
+  /** Most energy the tank holds, about a day and a half of refills. */
   tank: number;
   /** Energy added per day, spread evenly over the day. Monthly total ≈ × 30. */
   refillPerDay: number;
@@ -60,7 +62,10 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     storageBytes: 2 * GB,
     maxFileBytes: 25 * MB,
     spaces: 1,
-    ai: { tank: 30_000, refillPerDay: 10_000 }, // ≈ 300k a month
+    ai: {
+      vega: { tank: 120_000, refillPerDay: 80_000 }, // about 30 answers a day
+      lyra: { tank: 45_000, refillPerDay: 30_000 }, // about 10
+    },
     quizzes: { createsPerDay: 2, privateTakesPerDay: 1, publicTakesPerDay: 4 },
     speechPerDay: 2_500, // about 3 answers
     tutor: { sessions: 1, lifetime: true, minutes: 15 },
@@ -70,7 +75,11 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     storageBytes: 10 * GB,
     maxFileBytes: 100 * MB,
     spaces: 5,
-    ai: { tank: 150_000, refillPerDay: 50_000 }, // ≈ 1.5M a month
+    ai: {
+      vega: { tank: 450_000, refillPerDay: 300_000 },
+      lyra: { tank: 225_000, refillPerDay: 150_000 },
+      orion: { tank: 60_000, refillPerDay: 40_000 },
+    },
     quizzes: { createsPerDay: 10, privateTakesPerDay: 10, publicTakesPerDay: null },
     speechPerDay: 25_000, // about 30 answers
     tutor: { sessions: 3, lifetime: false, minutes: 15 },
@@ -80,7 +89,12 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     storageBytes: 50 * GB,
     maxFileBytes: 250 * MB,
     spaces: null,
-    ai: { tank: 400_000, refillPerDay: 135_000 }, // ≈ 4M a month
+    ai: {
+      vega: { tank: 1_200_000, refillPerDay: 800_000 },
+      lyra: { tank: 600_000, refillPerDay: 400_000 },
+      orion: { tank: 180_000, refillPerDay: 120_000 },
+      polaris: { tank: 90_000, refillPerDay: 60_000 },
+    },
     quizzes: { createsPerDay: null, privateTakesPerDay: null, publicTakesPerDay: null },
     speechPerDay: 60_000, // about 75 answers
     tutor: { sessions: 12, lifetime: false, minutes: 30 },

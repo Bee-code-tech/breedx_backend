@@ -1,5 +1,5 @@
 import env from './env';
-import { PlanId } from './plans';
+import type { PlanId } from './plans';
 
 // BreedX's own AI models. Students pick these by name; the real model behind
 // each one is ours to change and is never sent to the frontend.
@@ -18,7 +18,7 @@ export interface AiModel {
   tagline: string;
   /** 1 (fastest) to 4 (strongest), for ordering in the picker. */
   tier: number;
-  /** Energy drained per token, compared with Vega. */
+  /** What a token costs from bought top-ups (shared by all models), compared with Vega. */
   energy: number;
   /** Plans that can use it. A plan missing here sees the model locked. */
   access: Partial<Record<PlanId, ModelAccess>>;
@@ -39,7 +39,7 @@ export const AI_MODELS: Record<AiModelId, AiModel> = {
     tagline: 'Best for everyday studying',
     tier: 2,
     energy: 3,
-    access: { free: { daily: 5 }, scholar: { daily: null }, elite: { daily: null } },
+    access: { free: { daily: null }, scholar: { daily: null }, elite: { daily: null } },
   },
   orion: {
     id: 'orion',

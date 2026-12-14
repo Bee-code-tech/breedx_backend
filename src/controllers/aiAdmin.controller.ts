@@ -262,7 +262,7 @@ export const adminAi = async (req: AuthRequest, res: Response, next: NextFunctio
     }
     const userIds = [...perUser.keys()];
     const people = await User.find({ _id: { $in: userIds } })
-      .select('firstName lastName email avatar country plan planExpiresAt aiEnergy aiEnergyAt aiReserve')
+      .select('firstName lastName email avatar country plan planExpiresAt aiTanks aiReserve')
       .lean();
     const personOf = new Map(people.map((person) => [String(person._id), person]));
 
@@ -282,9 +282,12 @@ export const adminAi = async (req: AuthRequest, res: Response, next: NextFunctio
       item.users += 1;
       plans.set(plan, item);
       // Energy right now: the last balance plus what has refilled since
-      if (person && person.aiEnergy !== null && person.aiEnergy !== undefined && person.aiEnergyAt) {
-        const { tank, refillPerDay } = PLAN_LIMITS[plan].ai;
-        const level = Math.min(tank, person.aiEnergy + ((now.getTime() - person.aiEnergyAt.getTime()) / DAY_MS) * refillPerDay);
+      // Counted on the everyday model's tank, which every plan has
+      const saved = (person?.aiTanks as Record<string, { level: number; at: Date }> | undefined)?.vega;
+      const allowance = PLAN_LIMITS[plan].ai.vega;
+      if (person && saved && allowance) {
+        const { tank, refillPerDay } = allowance;
+        const level = Math.min(tank, saved.level + ((now.getTime() - new Date(saved.at).getTime()) / DAY_MS) * refillPerDay);
         if (level <= 0 && !(person.aiReserve ?? 0)) empties += 1;
         else if (level <= tank * 0.1) low += 1;
       }

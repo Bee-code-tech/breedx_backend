@@ -14,14 +14,20 @@ import {
   createSession,
   deleteSession,
   getSession,
+  getSharedSession,
   listSessions,
   setFeedback,
+  shareSession,
+  unshareSession,
   updateSession,
 } from '../controllers/aiSession.controller';
 import { protect } from '../middleware/auth';
 import { aiLimiter } from '../middleware/rateLimit';
 
 const router = Router();
+
+// A shared chat: anyone with the link, signed in or not
+router.get('/shared/:code', getSharedSession);
 
 router.use(protect);
 
@@ -44,6 +50,8 @@ router.post('/sessions', createSession);
 router.get('/sessions/:id', getSession);
 router.patch('/sessions/:id', updateSession);
 router.delete('/sessions/:id', deleteSession);
+router.post('/sessions/:id/share', shareSession);
+router.delete('/sessions/:id/share', unshareSession);
 router.post('/sessions/:id/ask', aiLimiter, ask);
 router.post('/messages/:id/feedback', setFeedback);
 

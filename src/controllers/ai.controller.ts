@@ -375,8 +375,8 @@ export const simplify = async (req: AuthRequest, res: Response, next: NextFuncti
         {
           category: 'ai',
           kind: 'energy-low',
-          title: 'Your AI energy is low ⚡',
-          body: 'About 10% left. It refills every hour, or top up to keep going.',
+          title: `${AI_MODELS[modelId].name} is running low ⚡`,
+          body: 'About 10% left. It refills every hour; other models have their own energy, or top up to keep going.',
           link: '/settings?tab=billing',
         },
         { push: true }
@@ -384,7 +384,7 @@ export const simplify = async (req: AuthRequest, res: Response, next: NextFuncti
     }
 
     live.step('write', status === 'stopped' ? 'Stopped' : 'Done', { status: 'done' });
-    const { percent, low, empty, fullAt } = await energyFor(userId);
+    const { percent, low, empty, fullAt } = await energyFor(userId, modelId);
     live.send('done', { status, energy: { percent, low, empty, fullAt } });
     live.end();
   } catch (error) {

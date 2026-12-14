@@ -5,6 +5,8 @@ import {
   BillingPeriod,
   findCoupon,
   MONTHLY_ALLOWANCE,
+  TOP_UP_PACKS,
+  topUpQuote,
   PaidPlan,
   PERIOD_MONTHS,
   quote,
@@ -43,6 +45,10 @@ const money = (amount: number, currency: string) =>
   currency === 'USD' ? `$${amount.toFixed(2)}` : `₦${amount.toLocaleString('en-NG')}`;
 const longDate = (date: Date) => date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 
+const compact = (value: number) => (value >= 1_000_000 ? `${value / 1_000_000}M` : `${Math.round(value / 1_000)}k`);
+const whatFor = (payment: IPayment) =>
+  payment.kind === 'topup' ? `${compact(payment.energy)} AI energy` : PLAN_NAMES[payment.plan as PaidPlan];
+
 const paymentFailed = (payment: IPayment) =>
   void notify(
     [payment.user],
@@ -50,7 +56,7 @@ const paymentFailed = (payment: IPayment) =>
       category: 'account',
       kind: 'payment-failed',
       title: "Payment didn't go through",
-      body: `Your ${money(payment.amount, payment.currency)} payment for ${PLAN_NAMES[payment.plan]} wasn't completed. You haven't been charged. Try again from Billing.`,
+      body: `Your ${money(payment.amount, payment.currency)} payment for ${whatFor(payment)} wasn't completed. You haven't been charged. Try again from Billing.`,
       link: '/settings?tab=billing',
     },
     { push: true, email: { action: 'Try again' } }
@@ -58,6 +64,8 @@ const paymentFailed = (payment: IPayment) =>
 
 const toPublicPayment = (payment: IPayment) => ({
   id: payment._id,
+  kind: payment.kind ?? 'plan',
+  energy: payment.energy ?? 0,
   plan: payment.plan,
   period: payment.period,
   price: payment.price,
@@ -83,14 +91,37 @@ const fulfil = async (paymentId: unknown) => {
   );
   if (!payment) return Payment.findById(paymentId);
 
-  const user = await User.findById(payment.user).select('plan planExpiresAt');
+  if (payment.kind === 'topup') {
+    await User.updateOne({ _id: payment.user }, { $inc: { aiReserve: payment.energy } });
+    void notify(
+      [payment.user],
+      {
+        category: 'account',
+        kind: 'payment-success',
+        title: 'AI energy added ⚡',
+        body: `${compact(payment.energy)} AI energy is ready to use. ${money(payment.amount, payment.currency)} paid.`,
+        link: '/settings?tab=billing',
+      },
+      { push: true, urgent: true }
+    );
+    return payment;
+  }
+
+  const plan = payment.plan as PaidPlan;
+  const user = await User.findById(payment.user).select('plan planExpiresAt aiTanks');
   if (user) {
     const now = new Date();
+    const before = activePlan(user);
     const sameActivePlan =
-      activePlan(user) === payment.plan && user.planExpiresAt && user.planExpiresAt.getTime() > now.getTime();
+      before === plan && user.planExpiresAt && user.planExpiresAt.getTime() > now.getTime();
     const start = sameActivePlan ? (user.planExpiresAt as Date) : now;
-    user.plan = payment.plan;
-    user.planExpiresAt = addMonths(start, PERIOD_MONTHS[payment.period]);
+    user.plan = plan;
+    user.planExpiresAt = addMonths(start, PERIOD_MONTHS[payment.period as BillingPeriod]);
+    // A new or bigger plan starts with a full tank, so an upgrade works straight away
+    if (before !== plan) {
+      user.aiTanks = {};
+      user.markModified('aiTanks');
+    }
     await user.save();
     // Bell, push and email; urgent, since a payment can land at night
     void notify(
@@ -99,7 +130,7 @@ const fulfil = async (paymentId: unknown) => {
         category: 'account',
         kind: 'payment-success',
         title: 'Payment received ✅',
-        body: `You're on ${PLAN_NAMES[payment.plan]} until ${longDate(user.planExpiresAt)}. ${money(payment.amount, payment.currency)} paid.`,
+        body: `You're on ${PLAN_NAMES[plan]} until ${longDate(user.planExpiresAt)}. ${money(payment.amount, payment.currency)} paid.`,
         link: '/settings?tab=billing',
       },
       { push: true, urgent: true, email: { action: 'See your plan' } }
@@ -236,6 +267,70 @@ export const startCheckout = async (req: AuthRequest, res: Response, next: NextF
 };
 
 /**
+ * Opens a Bachs checkout for AI energy (pay as you go). One top-up is
+ * TOP_UP_ENERGY for the region's price; `packs` buys several at once.
+ */
+export const startTopUp = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const userId = req.user!.id;
+    const packs = Number(req.body?.packs ?? 1);
+    if (!(TOP_UP_PACKS as readonly number[]).includes(packs)) {
+      sendError(res, 'Choose a top-up', 400);
+      return;
+    }
+    if (!bachsReady()) {
+      sendError(res, "Payments aren't set up yet. Please try again later.", 503, { code: 'PAYMENTS_OFF' });
+      return;
+    }
+    const user = await User.findById(userId).select('email firstName lastName country');
+    if (!user) {
+      sendError(res, 'Account not found', 404);
+      return;
+    }
+    const quoteNow = topUpQuote(packs, regionFor(user.country));
+    const payment = await Payment.create({
+      user: userId,
+      kind: 'topup',
+      energy: quoteNow.energy,
+      price: quoteNow.price,
+      amount: quoteNow.total,
+      currency: quoteNow.currency,
+      region: quoteNow.region,
+    });
+    // Back to where they were, or Billing
+    const back = typeof req.body?.returnTo === 'string' && /^\/[a-z0-9/_-]*$/i.test(req.body.returnTo) ? req.body.returnTo : '/settings';
+    const join = back.includes('?') ? '&' : '?';
+    try {
+      const checkout = await createCheckout({
+        reference: String(payment._id),
+        amount: quoteNow.total,
+        currency: quoteNow.currency,
+        email: user.email,
+        name: `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim() || user.email,
+        successUrl: `${env.APP_URL}${back}${join}payment=${payment._id}`,
+        cancelUrl: `${env.APP_URL}${back}`,
+        metadata: { paymentId: String(payment._id), userId, kind: 'topup', packs: String(packs) },
+      });
+      payment.checkoutId = checkout.checkout_id;
+      await payment.save();
+      sendSuccess(res, {
+        payment: toPublicPayment(payment),
+        checkoutId: checkout.checkout_id,
+        checkoutUrl: checkout.checkout_url,
+      });
+    } catch (error) {
+      payment.status = 'failed';
+      await payment.save();
+      const reason = (error as Error).message || 'unknown';
+      console.error('Bachs top-up checkout failed:', reason);
+      sendError(res, "We couldn't open checkout. Please try again.", 502, { code: 'CHECKOUT_FAILED', detail: reason });
+    }
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
  * Where a payment stands. The page polls this after the Bachs overlay closes;
  * while it's still pending we ask Bachs directly, so a slow webhook doesn't
  * keep the student waiting.
@@ -342,7 +437,8 @@ export const getUsage = async (req: AuthRequest, res: Response, next: NextFuncti
         {
           $group: {
             _id: { day: { $dayOfMonth: { date: '$createdAt', timezone: 'UTC' } }, feature: '$feature' },
-            tokens: { $sum: { $add: ['$inputTokens', '$outputTokens'] } },
+            // Energy, the same unit the tank is measured in
+            tokens: { $sum: '$energy' },
           },
         },
       ]),

@@ -1,4 +1,5 @@
-import { NextFunction, Response } from 'express';
+import crypto from 'node:crypto';
+import { NextFunction, Request, Response } from 'express';
 import { Types } from 'mongoose';
 import env from '../config/env';
 import { AI_MODELS, AiModelId, DEFAULT_MODEL, engineFor, isModelId } from '../config/models';
@@ -29,6 +30,7 @@ import { activePlan } from '../utils/plan';
 import { notify } from '../utils/notify';
 import { recordActivity } from '../utils/activity';
 import { sendError, sendSuccess } from '../utils/response';
+import { avatarUrlOf } from '../utils/username';
 import { openStream, Stream } from '../utils/sse';
 
 const TITLE_MAX = 80;
@@ -58,6 +60,7 @@ const toPublicSession = (session: IAiSession) => ({
   courseIds: session.courses ?? [],
   spaceMaterialIds: session.spaceMaterials ?? [],
   model: session.aiModel,
+  shareCode: session.shareCode ?? null,
   messageCount: session.messageCount,
   lastMessageAt: session.lastMessageAt,
   createdAt: session.createdAt,
@@ -77,8 +80,8 @@ const toPublicMessage = (message: IAiMessage) => ({
   createdAt: message.createdAt,
 });
 
-const energySummary = async (userId: string) => {
-  const { percent, low, empty, fullAt } = await energyFor(userId);
+const energySummary = async (userId: string, model?: AiModelId) => {
+  const { percent, low, empty, fullAt } = await energyFor(userId, model);
   return { percent, low, empty, fullAt };
 };
 
@@ -168,6 +171,102 @@ export const getSession = async (req: AuthRequest, res: Response, next: NextFunc
       session: toPublicSession(session),
       messages: messages.slice(0, MESSAGE_PAGE).reverse().map(toPublicMessage),
       hasMore: messages.length > MESSAGE_PAGE,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ── Share links ─────────────────────────────────────────────────────────────
+
+/**
+ * Turns on a public link to the chat, showing it as it is now: later messages
+ * stay private until it's shared again. The same link is kept.
+ */
+export const shareSession = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const session = await findOwnSession(req.user!.id, req.params.id);
+    if (!session) {
+      sendError(res, 'Chat not found', 404);
+      return;
+    }
+    if (!session.messageCount) {
+      sendError(res, 'Ask something first, then share the chat', 400);
+      return;
+    }
+    session.shareCode = session.shareCode || crypto.randomBytes(8).toString('base64url');
+    session.sharedAt = new Date();
+    await session.save();
+    sendSuccess(res, { code: session.shareCode, sharedAt: session.sharedAt });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Turns the public link off. */
+export const unshareSession = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const session = await findOwnSession(req.user!.id, req.params.id);
+    if (!session) {
+      sendError(res, 'Chat not found', 404);
+      return;
+    }
+    session.shareCode = null;
+    session.sharedAt = null;
+    await session.save();
+    sendSuccess(res, { code: null });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * A shared chat, for anyone with the link. Only what was there when it was
+ * shared; file sources show their name and page, never their text.
+ */
+export const getSharedSession = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const code = String(req.params.code ?? '');
+    if (!/^[A-Za-z0-9_-]{6,24}$/.test(code)) {
+      sendError(res, 'Chat not found', 404);
+      return;
+    }
+    const session = await AiSession.findOne({ shareCode: code });
+    if (!session || !session.sharedAt) {
+      sendError(res, 'Chat not found', 404);
+      return;
+    }
+    const [owner, messages] = await Promise.all([
+      User.findById(session.owner).select('firstName avatar').lean<Pick<IUser, '_id' | 'firstName' | 'avatar'>>(),
+      AiMessage.find({ session: session._id, createdAt: { $lte: session.sharedAt }, status: { $ne: 'failed' } })
+        .sort({ createdAt: 1 })
+        .limit(200)
+        .lean<IAiMessage[]>(),
+    ]);
+    sendSuccess(res, {
+      title: session.title,
+      mode: session.mode,
+      sharedAt: session.sharedAt,
+      owner: owner ? { firstName: owner.firstName ?? '', avatarUrl: avatarUrlOf(owner) } : null,
+      messages: messages
+        .filter((message) => message.content)
+        .map((message) => ({
+          id: message._id,
+          role: message.role,
+          content: message.content,
+          model: message.aiModel ?? null,
+          createdAt: message.createdAt,
+          sources: (message.sources ?? [])
+            .filter((source) => message.cited?.includes(source.n))
+            .map((source) => ({
+              n: source.n,
+              kind: source.kind ?? 'file',
+              url: source.kind === 'web' ? source.url : null,
+              fileName: source.fileName,
+              pageStart: source.pageStart,
+              unit: source.unit,
+            })),
+        })),
     });
   } catch (error) {
     next(error);
@@ -469,8 +568,8 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
         {
           category: 'ai',
           kind: 'energy-low',
-          title: 'Your AI energy is low ⚡',
-          body: 'About 10% left. It refills every hour, or top up to keep going.',
+          title: `${AI_MODELS[modelId].name} is running low ⚡`,
+          body: 'About 10% left. It refills every hour; other models have their own energy, or top up to keep going.',
           link: '/settings?tab=billing',
         },
         { push: true }
@@ -483,7 +582,7 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
         status,
         cited,
         grounding,
-        energy: await energySummary(userId),
+        energy: await energySummary(userId, modelId),
       });
     }
 

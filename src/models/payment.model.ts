@@ -4,11 +4,15 @@ import { BILLING_PERIODS, BillingPeriod, PaidPlan } from '../config/billing';
 export const PAYMENT_STATUSES = ['pending', 'paid', 'failed', 'expired'] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
-/** One checkout for a plan, from opening Bachs to paid (or not). */
+/** One checkout for a plan or an AI energy top-up, from opening Bachs to paid (or not). */
 export interface IPayment extends Document {
   user: Types.ObjectId;
-  plan: PaidPlan;
-  period: BillingPeriod;
+  kind: 'plan' | 'topup';
+  /** Plans only. */
+  plan: PaidPlan | null;
+  period: BillingPeriod | null;
+  /** Top-ups only: AI energy added to the reserve once paid. */
+  energy: number;
   /** In `currency`: the plan price, what the coupon took off, and what was charged. */
   price: number;
   discount: number;
@@ -30,8 +34,10 @@ export interface IPayment extends Document {
 const paymentSchema = new Schema<IPayment>(
   {
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-    plan: { type: String, enum: ['scholar', 'elite'], required: true },
-    period: { type: String, enum: BILLING_PERIODS, required: true },
+    kind: { type: String, enum: ['plan', 'topup'], default: 'plan' },
+    plan: { type: String, enum: ['scholar', 'elite', null], default: null },
+    period: { type: String, enum: [...BILLING_PERIODS, null], default: null },
+    energy: { type: Number, default: 0 },
     price: { type: Number, required: true },
     discount: { type: Number, default: 0 },
     amount: { type: Number, required: true },

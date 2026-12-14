@@ -37,7 +37,7 @@ export const partnerCommissions = async (partnerId: string): Promise<Commission[
       id: String(payment._id),
       studentId: String(payment.user),
       studentName: names.get(String(payment.user)) ?? '',
-      plan: payment.plan,
+      plan: payment.plan ?? 'topup',
       paid: payment.amount,
       amount: Math.round(payment.amount * PARTNER_COMMISSION * 100) / 100,
       currency: payment.currency,
