@@ -47,6 +47,10 @@ const env = {
   AI_ENGINE_BALANCED: process.env.AI_ENGINE_BALANCED || 'gemini-3.5-flash',
   AI_ENGINE_STRONG: process.env.AI_ENGINE_STRONG || 'gemini-3.1-pro-preview',
   AI_EMBED_MODEL: process.env.AI_EMBED_MODEL || 'gemini-embedding-001',
+  // Pictures and diagrams: the quick model for Vega and Lyra, the detailed one for Orion and Polaris.
+  // 3.1 Flash spells labels right and takes ~15 s; set AI_IMAGE_PRO to a Pro model once it's quick enough
+  AI_IMAGE_FAST: process.env.AI_IMAGE_FAST || 'gemini-3.1-flash-image',
+  AI_IMAGE_PRO: process.env.AI_IMAGE_PRO || 'gemini-3.1-flash-image',
   // Human voices stop just short of Google's free monthly allowance, so read-aloud costs $0.
   // Then the app falls back to the phone's own voice. Raise these once paid voices are budgeted
   SPEECH_HD_MONTHLY: Number(process.env.SPEECH_HD_MONTHLY || 950_000),

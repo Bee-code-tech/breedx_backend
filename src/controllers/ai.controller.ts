@@ -6,6 +6,9 @@ import MaterialChunk from '../models/materialChunk.model';
 import User from '../models/user.model';
 import { IUser } from '../types/user';
 import { aboutStudent } from '../utils/ai/ask';
+import { docInstructions, docsLeft, writeDoc } from '../utils/ai/docs';
+import { drawImage, imageInstructions, imagesLeft, IMAGES_PER_ANSWER } from '../utils/ai/images';
+import { AnswerMarkers } from '../utils/ai/markers';
 import { generateStream, TokenCount } from '../utils/ai/vertex';
 import { activePlan } from '../utils/plan';
 import { notify } from '../utils/notify';
@@ -223,6 +226,7 @@ const LEVELS = ['simple', 'standard', 'exam'] as const;
 type Level = (typeof LEVELS)[number];
 
 const TEXT_MAX = 8000;
+const QUESTION_MAX = 4000;
 const PAGE_SPAN_MAX = 10;
 const PAGE_TEXT_MAX = 16_000;
 
@@ -259,6 +263,8 @@ export const simplify = async (req: AuthRequest, res: Response, next: NextFuncti
   const action: Action = body.action ?? 'simplify';
   const level: Level = body.level ?? 'simple';
   const text = typeof body.text === 'string' ? body.text.trim() : '';
+  // What the student typed, when they asked something rather than tapped a chip
+  const question = typeof body.question === 'string' ? body.question.trim().slice(0, QUESTION_MAX) : '';
   // Pages of a library file, or of a course material in a space
   const fileId = isId(body.fileId) ? body.fileId : null;
   const courseMaterial =
@@ -311,6 +317,7 @@ export const simplify = async (req: AuthRequest, res: Response, next: NextFuncti
     const live = stream;
 
     let passage = text;
+    let passageLabel = 'The passage the student picked';
     if (fromFile) {
       const [source] = await readySources(live, userId, courseMaterial ? { space: courseMaterial } : { fileIds: [fileId!] });
       if (live.closed) return;
@@ -333,35 +340,87 @@ export const simplify = async (req: AuthRequest, res: Response, next: NextFuncti
         live.fail(`There's no text on ${pages}.`);
         return;
       }
+      passageLabel = `${source.file.name} · ${pages}`;
       live.step('read', `Read ${pages} of ${source.file.name}`, { status: 'done' });
     }
 
     const model = AI_MODELS[modelId];
     live.step('write', `${ACTION_VERBS[action]} with ${model.name}…`, { status: 'active' });
     const engine = engineFor(modelId, plan);
+    // A typed question can ask for pictures or notes, like Ask
+    const [canDraw, canWrite] = question
+      ? await Promise.all([imagesLeft(userId, plan), docsLeft(userId, plan)])
+      : [0, 0];
     const system = [
       `You are BreedX, a study assistant helping ${user.firstName || 'a student'} with their course material.`,
       aboutStudent(user),
-      action === 'simplify' ? LEVEL_GUIDE[level] : ACTION_GUIDE[action],
+      question
+        ? "Answer the student's question using the passage first; add general knowledge only where the passage doesn't cover it."
+        : action === 'simplify'
+          ? LEVEL_GUIDE[level]
+          : ACTION_GUIDE[action],
+      question ? `${imageInstructions(canDraw)}\n${docInstructions(canWrite)}` : '',
       'Stay faithful to the passage: never change facts, numbers or formulas. Use Markdown, **bold** key terms and LaTeX between $ signs for maths.',
       "Start with the content itself, no greeting. Never mention which company's AI you run on.",
     ]
       .filter(Boolean)
       .join('\n');
-    const prompt = `Passage:\n${passage}`;
+    // With nothing open, the typed question is sent as the text too: don't repeat it as a passage
+    const prompt =
+      question && question === passage
+        ? `The student asks: ${question}`
+        : `Passage:\n${passage}${question ? `\n\nThe student asks: ${question}` : ''}`;
 
     let written = '';
     let tokens: TokenCount | null = null;
     let status: 'complete' | 'stopped' = 'complete';
-    try {
-      const result = await generateStream({ engine, system, prompt, signal: live.signal }, (piece) => {
+    const made = new AnswerMarkers(
+      (piece) => {
         written += piece;
         live.send('token', { text: piece });
-      });
+      },
+      {
+        image: {
+          limit: Math.min(canDraw, IMAGES_PER_ANSWER),
+          draw: (title, description) => {
+            if (made.imageCount === 0) live.step('draw', `Drawing ${title}…`, { status: 'active' });
+            return drawImage({ userId, sessionId: null, model: modelId, title, prompt: description, signal: live.signal });
+          },
+        },
+        doc: {
+          limit: Math.min(canWrite, 1),
+          write: async (request) => {
+            live.step('doc', request.revise ? 'Updating your notes…' : `Writing ${request.title}…`, { status: 'active' });
+            const doc = await writeDoc({
+              userId,
+              plan,
+              model: modelId,
+              sessionId: null,
+              request,
+              about: aboutStudent(user),
+              question,
+              history: [],
+              sources: [`${passageLabel}\n${passage}`],
+              sourceLabels: fromFile ? [passageLabel] : [],
+              signal: live.signal,
+            });
+            return doc ? { id: String(doc._id), title: doc.title } : null;
+          },
+        },
+      }
+    );
+    try {
+      const result = await generateStream({ engine, system, prompt, signal: live.signal }, (piece) => made.push(piece));
       tokens = result.tokens;
     } catch (error) {
       if (!live.signal.aborted) throw error;
       status = 'stopped';
+    }
+    made.flush();
+    if (made.imageCount || made.docCount) {
+      written = await made.finish(written);
+      if (made.imageCount) live.step('draw', made.imageCount === 1 ? 'Drew a picture' : `Drew ${made.imageCount} pictures`, { status: 'done' });
+      if (made.docCount) live.step('doc', 'Your notes are ready', { status: 'done' });
     }
     if (!tokens || (!tokens.inputTokens && !tokens.outputTokens)) {
       tokens = { inputTokens: Math.ceil((system.length + prompt.length) / 4), outputTokens: Math.ceil(written.length / 4) };
@@ -385,7 +444,12 @@ export const simplify = async (req: AuthRequest, res: Response, next: NextFuncti
 
     live.step('write', status === 'stopped' ? 'Stopped' : 'Done', { status: 'done' });
     const { percent, low, empty, fullAt } = await energyFor(userId, modelId);
-    live.send('done', { status, energy: { percent, low, empty, fullAt } });
+    live.send('done', {
+      status,
+      energy: { percent, low, empty, fullAt },
+      ...((made.imageCount || made.docCount) && { content: written }),
+      ...(made.downloads.length && { downloads: made.downloads }),
+    });
     live.end();
   } catch (error) {
     if (!stream) return next(error);

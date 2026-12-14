@@ -14,6 +14,7 @@ import {
   createSession,
   deleteSession,
   getSession,
+  getImage,
   getSharedSession,
   listSessions,
   setFeedback,
@@ -21,6 +22,7 @@ import {
   unshareSession,
   updateSession,
 } from '../controllers/aiSession.controller';
+import { deleteDoc, getDoc, getDocPdf, listDocs } from '../controllers/aiDoc.controller';
 import { protect } from '../middleware/auth';
 import { aiLimiter } from '../middleware/rateLimit';
 
@@ -28,6 +30,8 @@ const router = Router();
 
 // A shared chat: anyone with the link, signed in or not
 router.get('/shared/:code', getSharedSession);
+// Pictures the AI drew, for chats and shared links alike
+router.get('/images/:name', getImage);
 
 router.use(protect);
 
@@ -54,5 +58,11 @@ router.post('/sessions/:id/share', shareSession);
 router.delete('/sessions/:id/share', unshareSession);
 router.post('/sessions/:id/ask', aiLimiter, ask);
 router.post('/messages/:id/feedback', setFeedback);
+
+// Notes documents the AI wrote
+router.get('/docs', listDocs);
+router.get('/docs/:id', getDoc);
+router.get('/docs/:id/pdf', getDocPdf);
+router.delete('/docs/:id', deleteDoc);
 
 export default router;

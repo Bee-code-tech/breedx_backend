@@ -13,6 +13,7 @@ import { AuthRequest } from '../types/auth';
 import { Citation, IAiMessage, IAiSession, MessageStep } from '../types/ai';
 import { IUser } from '../types/user';
 import {
+  aboutStudent,
   askPrompt,
   askSystemPrompt,
   historyFor,
@@ -25,6 +26,11 @@ import { checkModel, energyFor, recordUsage } from '../utils/ai/energy';
 import { prepareAll } from '../utils/ai/prepare';
 import { describeScope, resolveScope, toPrepare, unitsOf } from '../utils/ai/scope';
 import { searchChunks } from '../utils/ai/search';
+import AiImage from '../models/aiImage.model';
+import { docInstructions, docsLeft, writeDoc } from '../utils/ai/docs';
+import { drawImage, imageInstructions, imagePath, imagesLeft, IMAGES_PER_ANSWER } from '../utils/ai/images';
+import { AnswerMarkers } from '../utils/ai/markers';
+import { deleteObject, readObject } from '../utils/storage';
 import { generateStream, TokenCount } from '../utils/ai/vertex';
 import { activePlan } from '../utils/plan';
 import { notify } from '../utils/notify';
@@ -36,6 +42,19 @@ import { openStream, Stream } from '../utils/sse';
 const TITLE_MAX = 80;
 const QUESTION_MAX = 4000;
 const SOURCES = 6;
+// Passages a notes document reads from the student's files
+const DOC_SOURCES = 20;
+
+/** "p. 4–6, 9" from sorted page numbers. */
+const pageList = (pages: number[]) => {
+  const runs: string[] = [];
+  for (let index = 0; index < pages.length; index++) {
+    const start = pages[index];
+    while (pages[index + 1] === pages[index] + 1) index++;
+    runs.push(start === pages[index] ? `${start}` : `${start}–${pages[index]}`);
+  }
+  return `p. ${runs.join(', ')}`;
+};
 const SESSION_PAGE = 30;
 const MESSAGE_PAGE = 50;
 const COMMENT_MAX = 1000;
@@ -327,6 +346,10 @@ export const deleteSession = async (req: AuthRequest, res: Response, next: NextF
       return;
     }
     await AiMessage.deleteMany({ session: session._id });
+    // Its pictures go too
+    const images = await AiImage.find({ session: session._id }).select('name').lean();
+    await Promise.all(images.map((image) => deleteObject(imagePath(image.name)).catch(() => undefined)));
+    await AiImage.deleteMany({ session: session._id });
     await session.deleteOne();
     sendSuccess(res, null, 'Chat deleted');
   } catch (error) {
@@ -335,6 +358,26 @@ export const deleteSession = async (req: AuthRequest, res: Response, next: NextF
 };
 
 // ── Ask ───────────────────────────────────────────────────────────────────────
+
+/**
+ * Drops one of the student's questions and everything after it, so an edited
+ * or regenerated question takes its place. Updates the session in place.
+ */
+const rewindTo = async (session: IAiSession, messageId: string) => {
+  const from = await AiMessage.findOne({ _id: messageId, session: session._id, role: 'user' })
+    .select('createdAt')
+    .lean<IAiMessage>();
+  if (!from) return;
+  await AiMessage.deleteMany({ session: session._id, createdAt: { $gte: from.createdAt } });
+  const count = await AiMessage.countDocuments({ session: session._id });
+  // A summary that covered removed messages is rebuilt from the start
+  const update =
+    session.summarizedCount > count
+      ? { messageCount: count, summarizedCount: 0, summary: '' }
+      : { messageCount: count };
+  await AiSession.updateOne({ _id: session._id }, { $set: update });
+  Object.assign(session, update);
+};
 
 // About four characters make a token; used when an answer is stopped before the AI reports its count
 const estimate = (chars: number) => Math.ceil(chars / 4);
@@ -401,6 +444,8 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
       },
     };
 
+    // An edited or regenerated question replaces itself and everything after it
+    if (isId(req.body?.replaceFrom)) await rewindTo(session, req.body.replaceFrom);
     const history = await historyFor(session);
     const userMessage = await AiMessage.create({ session: session._id, owner: userId, role: 'user', content: question });
     // Counted straight away, so a question stopped before its answer still lines up with the summary
@@ -419,6 +464,8 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
       space: session.space ? { id: session.space, courseIds: session.courses, materialIds: session.spaceMaterials } : null,
     });
     let sources: Citation[] = [];
+    // Files ready to search, kept for notes documents (which read more of them)
+    let searchable: Types.ObjectId[] = [];
     if (!scope.byMaterial.size) {
       step('search', 'No files in this chat, so answering from general knowledge');
     } else {
@@ -427,9 +474,10 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
       if (live.closed) return;
 
       if (ready.size) {
+        searchable = [...ready].map((id) => new Types.ObjectId(id));
         const { hits, tokens } = await searchChunks(
           searchQuery,
-          [...ready].map((id) => new Types.ObjectId(id)),
+          searchable,
           SOURCES,
           live.signal
         );
@@ -474,7 +522,13 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
     // 3. Write the answer, streamed as it's written
     const model = AI_MODELS[modelId];
     step('write', `Writing with ${model.name}…`, 'active');
-    const system = askSystemPrompt(user, modelId, session.summary);
+    const [canDraw, canWrite] = await Promise.all([imagesLeft(userId, plan), docsLeft(userId, plan)]);
+    const system = askSystemPrompt(
+      user,
+      modelId,
+      session.summary,
+      `${imageInstructions(canDraw)}\n${docInstructions(canWrite)}`
+    );
     const noFiles = !scope.byMaterial.size;
     const prompt = askPrompt(question, sources, noFiles);
     // Nothing from their files to go on: let it look things up on the web (AI_WEB_SEARCH=off turns this off)
@@ -484,13 +538,67 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
     let text = '';
     let tokens: TokenCount | null = null;
     let status: IAiMessage['status'] = 'complete';
+    // [[image: …]] and [[doc: …]] lines become pictures and notes, made while the rest is written
+    const pictures = new AnswerMarkers(
+      (piece) => {
+        text += piece;
+        live.send('token', { text: piece });
+      },
+      {
+        image: {
+          limit: Math.min(canDraw, IMAGES_PER_ANSWER),
+          draw: (title, description) => {
+            if (pictures.imageCount === 0) step('draw', `Drawing ${title}…`, 'active');
+            return drawImage({ userId, sessionId, model: modelId, title, prompt: description, signal: live.signal });
+          },
+        },
+        doc: {
+          limit: Math.min(canWrite, 1),
+          write: async (request) => {
+            step('doc', request.revise ? 'Updating your notes…' : `Writing ${request.title}…`, 'active');
+            const docSources = await sourcesForDoc(`${request.title} ${request.brief}`.trim() || searchQuery);
+            const doc = await writeDoc({
+              userId,
+              plan,
+              model: modelId,
+              sessionId,
+              request,
+              about: aboutStudent(user),
+              question,
+              history,
+              sources: docSources.passages,
+              sourceLabels: docSources.labels,
+              signal: live.signal,
+            });
+            return doc ? { id: String(doc._id), title: doc.title } : null;
+          },
+        },
+      }
+    );
+    // Notes read more of the student's files than a chat answer does
+    const sourcesForDoc = async (query: string) => {
+      if (!searchable.length) return { passages: [] as string[], labels: [] as string[] };
+      const { hits, tokens } = await searchChunks(query, searchable, DOC_SOURCES, live.signal);
+      await recordUsage({ userId, feature: 'ask', engine: env.AI_EMBED_MODEL, tokens, session: sessionId });
+      const labels = new Map<string, Set<number>>();
+      const passages = hits.map((hit) => {
+        const file = scope.byMaterial.get(String(hit.material));
+        const name = file?.name ?? 'Your file';
+        const pages = labels.get(name) ?? new Set<number>();
+        for (let page = hit.pageStart; page <= hit.pageEnd; page++) pages.add(page);
+        labels.set(name, pages);
+        const where = [hit.chapterTitle, hit.topicTitle].filter(Boolean).join(' › ');
+        return `${name} · p. ${hit.pageStart}${hit.pageEnd > hit.pageStart ? `–${hit.pageEnd}` : ''}${where ? ` · ${where}` : ''}\n${hit.text}`;
+      });
+      return {
+        passages,
+        labels: [...labels].map(([name, pages]) => `${name} · ${pageList([...pages].sort((a, b) => a - b))}`),
+      };
+    };
     try {
       const result = await generateStream(
         { engine: engineFor(modelId, plan), system, history, prompt, signal: live.signal, webSearch },
-        (piece) => {
-          text += piece;
-          live.send('token', { text: piece });
-        }
+        (piece) => pictures.push(piece)
       );
       tokens = result.tokens;
       web = result.web;
@@ -498,6 +606,7 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
       if (!live.signal.aborted) throw error;
       status = 'stopped';
     }
+    pictures.flush();
 
     // A stopped answer is charged for what was written, estimated
     if (!tokens || (!tokens.inputTokens && !tokens.outputTokens)) {
@@ -505,6 +614,13 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
       tokens = { inputTokens: estimate(sent), outputTokens: estimate(text.length) };
     }
     step('write', status === 'stopped' ? 'Stopped' : 'Done');
+    if (pictures.imageCount || pictures.docCount) {
+      text = await pictures.finish(text);
+      if (pictures.imageCount) {
+        step('draw', pictures.imageCount === 1 ? 'Drew a picture' : `Drew ${pictures.imageCount} pictures`);
+      }
+      if (pictures.docCount) step('doc', 'Your notes are ready');
+    }
 
     const read = readAnswer(text, sources.length);
     const { grounding } = read;
@@ -579,6 +695,9 @@ export const ask = async (req: AuthRequest, res: Response, next: NextFunction): 
     if (!live.closed) {
       live.send('done', {
         messageId: answer._id,
+        // The final text, with the pictures in place
+        ...((pictures.imageCount || pictures.docCount) && { content: text }),
+        ...(pictures.downloads.length && { downloads: pictures.downloads }),
         status,
         cited,
         grounding,
@@ -631,6 +750,31 @@ export const setFeedback = async (req: AuthRequest, res: Response, next: NextFun
     message.feedback = rating ? { rating, comment: (comment ?? '').trim(), at: new Date() } : null;
     await message.save();
     sendSuccess(res, { feedback: message.feedback ? { rating, comment: message.feedback.comment } : null }, 'Thanks for the feedback');
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /ai/images/:name — a picture the AI drew. Public: the name is random and unguessable. */
+export const getImage = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const name = String(req.params.name ?? '');
+    const image = /^[\w-]{20,40}\.(png|jpg|webp)$/.test(name)
+      ? await AiImage.findOne({ name }).select('contentType').lean()
+      : null;
+    if (!image) {
+      sendError(res, 'Picture not found', 404);
+      return;
+    }
+    res.setHeader('Content-Type', image.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    readObject(imagePath(name))
+      .on('error', () => {
+        if (!res.headersSent) sendError(res, 'Picture not found', 404);
+        else res.end();
+      })
+      .pipe(res);
   } catch (error) {
     next(error);
   }

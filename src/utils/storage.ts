@@ -100,8 +100,14 @@ export const readObject = (path: string, range?: { start: number; end: number })
     : bucket.file(path).createReadStream(range ? { start: range.start, end: range.end } : undefined);
 
 /** Saves something the server made, e.g. a read-aloud clip. */
-export const saveObject = async (path: string, contents: Buffer, contentType: string): Promise<void> => {
-  await bucket.file(path).save(contents, { contentType, resumable: false });
+export const saveObject = async (name: string, contents: Buffer, contentType: string): Promise<void> => {
+  if (LOCAL_DIR) {
+    await fs.promises.mkdir(path.dirname(localPath(name)), { recursive: true });
+    await fs.promises.writeFile(localPath(name), contents);
+    await fs.promises.writeFile(`${localPath(name)}.type`, contentType);
+    return;
+  }
+  await bucket.file(name).save(contents, { contentType, resumable: false });
 };
 
 /** The whole file in memory, for the AI to read. */

@@ -19,6 +19,10 @@ export interface PlanLimits {
   quizzes: QuizAllowance;
   /** Characters a day read aloud in a human voice (cached clips are free). Then the phone's own voice. */
   speechPerDay: number;
+  /** Pictures and diagrams the AI may draw a day, counted per UTC day. */
+  imagesPerDay: number;
+  /** Notes documents (and new versions of them) the AI may write a day. */
+  docsPerDay: number;
   tutor: TutorAllowance;
 }
 
@@ -68,6 +72,8 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     },
     quizzes: { createsPerDay: 2, privateTakesPerDay: 1, publicTakesPerDay: 4 },
     speechPerDay: 2_500, // about 3 answers
+    imagesPerDay: 10,
+    docsPerDay: 3,
     tutor: { sessions: 1, lifetime: true, minutes: 15 },
   },
   scholar: {
@@ -82,6 +88,8 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     },
     quizzes: { createsPerDay: 10, privateTakesPerDay: 10, publicTakesPerDay: null },
     speechPerDay: 25_000, // about 30 answers
+    imagesPerDay: 40,
+    docsPerDay: 15,
     tutor: { sessions: 3, lifetime: false, minutes: 15 },
   },
   elite: {
@@ -97,6 +105,8 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     },
     quizzes: { createsPerDay: null, privateTakesPerDay: null, publicTakesPerDay: null },
     speechPerDay: 60_000, // about 75 answers
+    imagesPerDay: 100,
+    docsPerDay: 40,
     tutor: { sessions: 12, lifetime: false, minutes: 30 },
   },
 };
