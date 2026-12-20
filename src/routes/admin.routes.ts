@@ -15,6 +15,12 @@ import {
   adminQuestionnaires,
   adminUpdateQuestionnaire,
 } from '../controllers/questionnaire.controller';
+import {
+  adminClearUserDevices,
+  adminDevices,
+  adminResetDeviceSwaps,
+  adminRevokeUserDevice,
+} from '../controllers/deviceAdmin.controller';
 import { adminPayments, adminRevenue } from '../controllers/revenue.controller';
 import { adminAi } from '../controllers/aiAdmin.controller';
 import { engagementHabits, engagementLearning, engagementLibrary, engagementSpaces } from '../controllers/engagement.controller';
@@ -42,6 +48,10 @@ router.delete('/questionnaires/:id', adminDeleteQuestionnaire);
 router.get('/questionnaires/:id/responses', adminQuestionnaireResponses);
 router.post('/questionnaires/:id/responses/import', adminImportQuestionnaireResponses);
 router.post('/questionnaires/:id/deduce', adminDeduceQuestionnaire);
+router.get('/devices', adminDevices);
+router.post('/devices/:userId/reset-swaps', adminResetDeviceSwaps);
+router.delete('/devices/:userId/sessions/:sessionId', adminRevokeUserDevice);
+router.delete('/devices/:userId/sessions', adminClearUserDevices);
 router.get('/ai', adminAi);
 router.get('/engagement/habits', engagementHabits);
 router.get('/engagement/learning', engagementLearning);
