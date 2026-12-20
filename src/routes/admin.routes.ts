@@ -6,6 +6,15 @@ import {
   adminDeleteCoupon,
   adminUpdateCoupon,
 } from '../controllers/coupon.controller';
+import {
+  adminCreateQuestionnaire,
+  adminDeduceQuestionnaire,
+  adminDeleteQuestionnaire,
+  adminImportQuestionnaireResponses,
+  adminQuestionnaireResponses,
+  adminQuestionnaires,
+  adminUpdateQuestionnaire,
+} from '../controllers/questionnaire.controller';
 import { adminPayments, adminRevenue } from '../controllers/revenue.controller';
 import { adminAi } from '../controllers/aiAdmin.controller';
 import { engagementHabits, engagementLearning, engagementLibrary, engagementSpaces } from '../controllers/engagement.controller';
@@ -26,6 +35,13 @@ router.get('/coupons', adminCoupons);
 router.post('/coupons', adminCreateCoupon);
 router.patch('/coupons/:id', adminUpdateCoupon);
 router.delete('/coupons/:id', adminDeleteCoupon);
+router.get('/questionnaires', adminQuestionnaires);
+router.post('/questionnaires', adminCreateQuestionnaire);
+router.patch('/questionnaires/:id', adminUpdateQuestionnaire);
+router.delete('/questionnaires/:id', adminDeleteQuestionnaire);
+router.get('/questionnaires/:id/responses', adminQuestionnaireResponses);
+router.post('/questionnaires/:id/responses/import', adminImportQuestionnaireResponses);
+router.post('/questionnaires/:id/deduce', adminDeduceQuestionnaire);
 router.get('/ai', adminAi);
 router.get('/engagement/habits', engagementHabits);
 router.get('/engagement/learning', engagementLearning);

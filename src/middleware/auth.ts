@@ -38,3 +38,30 @@ export const protect = async (
     next(error);
   }
 };
+
+/** Attaches req.user when a valid Bearer token is sent, otherwise continues as guest. */
+export const optionalProtect = async (
+  req: AuthRequest,
+  _res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const payload = verifyToken(authHeader.split(' ')[1], 'access');
+      const session =
+        payload?.sid &&
+        (await Session.exists({
+          _id: payload.sid,
+          revokedAt: { $exists: false },
+          expiresAt: { $gt: new Date() },
+        }));
+      if (payload && session) {
+        req.user = payload;
+      }
+    }
+    next();
+  } catch {
+    next();
+  }
+};
