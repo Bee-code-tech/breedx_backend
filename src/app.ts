@@ -46,6 +46,7 @@ app.use(cors({ origin: env.CLIENT_ORIGINS, credentials: true }));
 // Bachs signs the exact bytes it sends, so its webhook keeps the raw body
 app.use('/api/v1/billing/webhook', express.raw({ type: '*/*', limit: '1mb' }));
 app.use('/api/v1/quizzes', express.json({ limit: '12mb' }));
+app.use('/api/v1/cgpa/import', express.json({ limit: '16mb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
