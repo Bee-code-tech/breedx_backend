@@ -14,6 +14,7 @@ import QuestionnaireResponse from '../models/questionnaireResponse.model';
 import User from '../models/user.model';
 import { AuthRequest } from '../types/auth';
 import { generateJson } from '../utils/ai/vertex';
+import { notify } from '../utils/notify';
 import { dayKey, isId, lastDays } from '../utils/partners';
 import { sendError, sendSuccess } from '../utils/response';
 
@@ -923,6 +924,32 @@ export const submitQuestionnaireResponse = async (
       answers,
       submittedAt: new Date(),
     });
+
+    // Notify all admins via bell + push notification (fire-and-forget)
+    const who = submitAnonymously ? 'Someone (anonymous)' : respondentName || respondentEmail || 'Someone';
+    void User.find({ role: 'admin' })
+      .select('_id')
+      .lean()
+      .then((admins) => {
+        if (!admins.length) return;
+        return notify(
+          admins.map((a) => a._id),
+          {
+            category: 'account',
+            kind: 'questionnaire-response',
+            title: `New response: ${doc.title}`,
+            body: `${who} just submitted a response.`,
+            link: '/admin/questionnaires',
+            group: {
+              key: `questionnaire:${String(doc._id)}`,
+              title: (count) => `${count} new responses: ${doc.title}`,
+              body: () => `${who} and others submitted responses.`,
+            },
+          },
+          { push: true, urgent: true }
+        );
+      })
+      .catch((err) => console.error('Admin questionnaire push failed:', (err as Error).message));
 
     sendSuccess(
       res,
