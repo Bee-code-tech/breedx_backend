@@ -3,7 +3,6 @@ import env from '../config/env';
 import {
   BILLING_PERIODS,
   BillingPeriod,
-  findCoupon,
   MONTHLY_ALLOWANCE,
   TOP_UP_PACKS,
   topUpQuote,
@@ -17,6 +16,7 @@ import Payment, { IPayment } from '../models/payment.model';
 import User from '../models/user.model';
 import { AuthRequest } from '../types/auth';
 import { bachsReady, createCheckout, getCheckout, toPaymentStatus, verifyWebhook } from '../utils/bachs';
+import { validateCoupon } from '../utils/coupons';
 import { notify } from '../utils/notify';
 import { rewardReferral } from '../utils/referrals';
 import { activePlan, planFor, storageUsed } from '../utils/plan';
@@ -124,13 +124,17 @@ const fulfil = async (paymentId: unknown) => {
     }
     await user.save();
     // Bell, push and email; urgent, since a payment can land at night
+    const paidLine =
+      payment.amount === 0
+        ? 'Complimentary via coupon.'
+        : `${money(payment.amount, payment.currency)} paid.`;
     void notify(
       [payment.user],
       {
         category: 'account',
         kind: 'payment-success',
         title: 'Payment received ✅',
-        body: `You're on ${PLAN_NAMES[plan]} until ${longDate(user.planExpiresAt)}. ${money(payment.amount, payment.currency)} paid.`,
+        body: `You're on ${PLAN_NAMES[plan]} until ${longDate(user.planExpiresAt)}. ${paidLine}`,
         link: '/settings?tab=billing',
       },
       { push: true, urgent: true, email: { action: 'See your plan' } }
@@ -171,14 +175,20 @@ export const checkCoupon = async (req: AuthRequest, res: Response, next: NextFun
       sendError(res, 'Choose a plan and billing period', 400);
       return;
     }
-    if (!findCoupon(code)) {
-      sendError(res, "That code isn't valid", 404, { code: 'COUPON_INVALID' });
+    const validation = await validateCoupon(code, { userId: req.user!.id, plan, period });
+    if (!validation.ok) {
+      sendError(res, validation.message, validation.status, { code: validation.code });
       return;
     }
+    const applied = {
+      code: validation.coupon.code,
+      percent: validation.coupon.percent,
+      label: validation.coupon.label,
+    };
     const owner = await User.findById(req.user!.id).select('country').lean();
-    const result = quote(plan, period, code, regionFor(owner?.country));
+    const result = quote(plan, period, applied, regionFor(owner?.country));
     sendSuccess(res, {
-      coupon: { code: result.coupon!.code, percent: result.coupon!.percent, label: result.coupon!.label },
+      coupon: applied,
       currency: result.currency,
       price: result.price,
       discount: result.discount,
@@ -202,14 +212,23 @@ export const startCheckout = async (req: AuthRequest, res: Response, next: NextF
       sendError(res, 'Choose a plan and billing period', 400);
       return;
     }
-    if (coupon && !findCoupon(coupon)) {
-      sendError(res, "That code isn't valid", 400, { code: 'COUPON_INVALID' });
-      return;
+
+    let applied: { code: string; percent: number; label: string } | null = null;
+    if (coupon !== undefined && coupon !== null && String(coupon).trim() !== '') {
+      const validation = await validateCoupon(coupon, { userId, plan, period });
+      if (!validation.ok) {
+        sendError(res, validation.message, validation.status === 404 ? 400 : validation.status, {
+          code: validation.code,
+        });
+        return;
+      }
+      applied = {
+        code: validation.coupon.code,
+        percent: validation.coupon.percent,
+        label: validation.coupon.label,
+      };
     }
-    if (!bachsReady()) {
-      sendError(res, "Payments aren't set up yet. Please try again later.", 503, { code: 'PAYMENTS_OFF' });
-      return;
-    }
+
     const user = await User.findById(userId).select('email firstName lastName country');
     if (!user) {
       sendError(res, 'Account not found', 404);
@@ -217,7 +236,13 @@ export const startCheckout = async (req: AuthRequest, res: Response, next: NextF
     }
 
     // Priced by the country on their account, never by what the page shows
-    const price = quote(plan, period, coupon, regionFor(user.country));
+    const price = quote(plan, period, applied, regionFor(user.country));
+
+    if (price.total > 0 && !bachsReady()) {
+      sendError(res, "Payments aren't set up yet. Please try again later.", 503, { code: 'PAYMENTS_OFF' });
+      return;
+    }
+
     const payment = await Payment.create({
       user: userId,
       plan,
@@ -229,6 +254,17 @@ export const startCheckout = async (req: AuthRequest, res: Response, next: NextF
       currency: price.currency,
       region: price.region,
     });
+
+    // 100% off coupons bypass Bachs and fulfil immediately
+    if (price.total === 0) {
+      const fulfilled = await fulfil(payment._id);
+      sendSuccess(res, {
+        payment: toPublicPayment(fulfilled ?? payment),
+        checkoutId: 'free',
+        checkoutUrl: `${env.APP_URL}/settings?tab=billing&payment=${payment._id}`,
+      });
+      return;
+    }
 
     try {
       const checkout = await createCheckout({

@@ -68,29 +68,19 @@ export const PERIOD_MONTHS: Record<BillingPeriod, number> = {
   session: 12,
 };
 
-/**
- * Coupons. Simulated for now: a fixed list until there's an admin screen.
- * `percent` comes off the plan price.
- */
-export const COUPONS: Record<string, { percent: number; label: string }> = {
-  BREEDX35: { percent: 35, label: '35% off' },
-  STUDENT20: { percent: 20, label: '20% off' },
-};
-
-export const findCoupon = (code: unknown) => {
-  if (typeof code !== 'string') return null;
-  const key = code.trim().toUpperCase();
-  const coupon = COUPONS[key];
-  return coupon ? { code: key, ...coupon } : null;
-};
+export type AppliedCoupon = { code: string; percent: number; label: string };
 
 /** The price in the region's currency after a coupon: whole naira, or cents for dollars. */
-export const quote = (plan: PaidPlan, period: BillingPeriod, couponCode: unknown, region: PriceRegion) => {
+export const quote = (
+  plan: PaidPlan,
+  period: BillingPeriod,
+  coupon: AppliedCoupon | null,
+  region: PriceRegion
+) => {
   const currency = REGION_CURRENCY[region];
   const price = PLAN_PRICES[region][plan][period];
-  const coupon = couponCode ? findCoupon(couponCode) : null;
   const unit = currency === 'NGN' ? 1 : 100;
   const discount = coupon ? Math.round((price * coupon.percent * unit) / 100) / unit : 0;
-  const total = Math.round((price - discount) * unit) / unit;
+  const total = Math.max(0, Math.round((price - discount) * unit) / unit);
   return { price, discount, total, coupon, currency, region };
 };

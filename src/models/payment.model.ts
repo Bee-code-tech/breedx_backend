@@ -41,7 +41,7 @@ const paymentSchema = new Schema<IPayment>(
     price: { type: Number, required: true },
     discount: { type: Number, default: 0 },
     amount: { type: Number, required: true },
-    coupon: { type: String, default: null },
+    coupon: { type: String, default: null, index: true },
     currency: { type: String, enum: ['NGN', 'USD'], default: 'NGN' },
     region: { type: String, default: 'ng' },
     checkoutId: { type: String, default: null, index: true },

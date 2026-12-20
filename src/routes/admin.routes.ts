@@ -1,5 +1,11 @@
 import { Router } from 'express';
 import { adminOverview, adminPartners, adminUpdateUser, adminUserInsights, adminUsers } from '../controllers/admin.controller';
+import {
+  adminCoupons,
+  adminCreateCoupon,
+  adminDeleteCoupon,
+  adminUpdateCoupon,
+} from '../controllers/coupon.controller';
 import { adminPayments, adminRevenue } from '../controllers/revenue.controller';
 import { adminAi } from '../controllers/aiAdmin.controller';
 import { engagementHabits, engagementLearning, engagementLibrary, engagementSpaces } from '../controllers/engagement.controller';
@@ -16,6 +22,10 @@ router.patch('/users/:id', adminUpdateUser);
 router.get('/partners', adminPartners);
 router.get('/revenue', adminRevenue);
 router.get('/payments', adminPayments);
+router.get('/coupons', adminCoupons);
+router.post('/coupons', adminCreateCoupon);
+router.patch('/coupons/:id', adminUpdateCoupon);
+router.delete('/coupons/:id', adminDeleteCoupon);
 router.get('/ai', adminAi);
 router.get('/engagement/habits', engagementHabits);
 router.get('/engagement/learning', engagementLearning);
