@@ -330,12 +330,21 @@ export const avatarImage = async (req: Request, res: Response, next: NextFunctio
       return;
     }
     const user = await User.findById(id).select('avatar').lean();
-    const match = user?.avatar?.match(/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/);
+    const raw = typeof user?.avatar === 'string' ? user.avatar.trim() : '';
+    if (!raw) {
+      res.status(404).end();
+      return;
+    }
+    if (/^https?:\/\//i.test(raw)) {
+      res.redirect(302, raw);
+      return;
+    }
+    const match = raw.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
     if (!match) {
       res.status(404).end();
       return;
     }
-    res.setHeader('Content-Type', match[1]);
+    res.setHeader('Content-Type', match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase());
     // The URL carries a version that changes with the photo
     res.setHeader('Cache-Control', req.query.v ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');

@@ -70,10 +70,13 @@ export const USERNAME_MESSAGES: Record<UsernameProblem | 'taken', string> = {
  * The version changes with the photo, so browsers can cache it for good.
  */
 export const avatarUrlOf = (user: { _id: unknown; avatar?: string | null }): string | null => {
-  if (!user.avatar) return null;
+  const raw = typeof user.avatar === 'string' ? user.avatar.trim() : '';
+  if (!raw) return null;
+  // External photos (e.g. Google profile pictures) already have a public URL
+  if (/^https?:\/\//i.test(raw)) return raw;
   const version = crypto
     .createHash('sha1')
-    .update(`${user.avatar.length}:${user.avatar.slice(-96)}`)
+    .update(`${raw.length}:${raw.slice(-96)}`)
     .digest('hex')
     .slice(0, 10);
   return `${env.API_URL}/api/v1/users/${String(user._id)}/avatar?v=${version}`;

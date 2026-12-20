@@ -18,7 +18,9 @@ const env = {
   API_URL: (
     process.env.API_URL ||
     (process.env.NODE_ENV === 'production' ? 'https://api.breedx.org' : `http://localhost:${process.env.PORT || '5000'}`)
-  ).replace(/\/$/, ''),
+  )
+    .replace(/\/$/, '')
+    .replace(/\/api\/v1$/, ''),
   RESEND_API_KEY: process.env.RESEND_API_KEY || '',
   // Bachs payments. Sandbox by default; a live key needs the live API URL
   BACHS_API_URL: (process.env.BACHS_API_URL || 'https://sandbox-api.bachs.io').replace(/\/$/, ''),
