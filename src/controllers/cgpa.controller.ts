@@ -186,7 +186,7 @@ export const importResult = async (
     const currentScale: CgpaScale = existing?.scale ?? '5.0';
 
     const { data } = await generateJson<ExtractedTranscript>({
-      engine: { model: env.AI_ENGINE_BALANCED, thinkingBudget: 0 },
+      engine: { model: env.AI_ENGINE_BALANCED, thinkingBudget: null },
       system:
         'You extract university academic transcripts and portal result sheets into structured JSON for a CGPA calculator. Be exact: preserve every graded course code, title, integer credit unit, and letter grade (A, B, C, D, E, F).',
       prompt: [
