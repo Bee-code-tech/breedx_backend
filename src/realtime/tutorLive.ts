@@ -460,18 +460,23 @@ export const attachTutorLive = (socket: Socket, userId: string) => {
       const systemText = buildMasterTeacherPrompt(ctx);
 
       // Resolve or create persistent TutorSession
+      const scope = isId(payload.fileId)
+        ? { kind: 'file', fileId: payload.fileId }
+        : isId(payload.spaceId) && isId(payload.courseId)
+          ? { kind: 'course', spaceId: payload.spaceId, courseId: payload.courseId }
+          : { kind: 'file', fileId: '' };
+
       let sessionDoc =
         payload.sessionId && isId(payload.sessionId)
           ? await TutorSession.findOne({ _id: payload.sessionId, user: userId })
-          : null;
+          : await TutorSession.findOne({
+              user: userId,
+              'scope.kind': scope.kind,
+              ...(scope.kind === 'file' ? { 'scope.fileId': scope.fileId } : { 'scope.courseId': scope.courseId }),
+              status: 'live',
+            }).sort({ createdAt: -1 });
 
       if (!sessionDoc) {
-        const scope = isId(payload.fileId)
-          ? { kind: 'file', fileId: payload.fileId }
-          : isId(payload.spaceId) && isId(payload.courseId)
-            ? { kind: 'course', spaceId: payload.spaceId, courseId: payload.courseId }
-            : { kind: 'file', fileId: '' };
-
         const title =
           payload.topic?.trim() ||
           payload.focus?.trim() ||
@@ -486,10 +491,6 @@ export const attachTutorLive = (socket: Socket, userId: string) => {
           status: 'live',
           startedAt: new Date(),
         });
-      } else if (sessionDoc.status === 'ended') {
-        sessionDoc.status = 'live';
-        sessionDoc.startedAt = new Date();
-        await sessionDoc.save();
       }
 
       const sessionId = String(sessionDoc._id);
@@ -741,25 +742,11 @@ export const attachTutorLive = (socket: Socket, userId: string) => {
     socket.emit('tutor:live:ended', { sessionId: targetId });
   });
 
-  socket.on('tutor:live:stop', async () => {
-    if (active?.sessionId) {
-      try {
-        await TutorSession.findByIdAndUpdate(active.sessionId, {
-          status: 'ended',
-          endedAt: new Date(),
-        });
-      } catch {}
-    }
+  socket.on('tutor:live:stop', () => {
     closeActive();
   });
 
   socket.on('disconnect', () => {
-    if (active?.sessionId) {
-      void TutorSession.findByIdAndUpdate(active.sessionId, {
-        status: 'ended',
-        endedAt: new Date(),
-      });
-    }
     closeActive();
   });
 };
