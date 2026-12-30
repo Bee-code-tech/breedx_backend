@@ -925,9 +925,10 @@ export const submitQuestionnaireResponse = async (
       submittedAt: new Date(),
     });
 
-    // Notify all admins via bell + push notification (fire-and-forget)
-    const who = submitAnonymously ? 'Someone (anonymous)' : respondentName || respondentEmail || 'Someone';
-    void User.find({ role: 'admin' })
+    // Notify all admins via bell + push notification on every submission
+    const isAnon = submitAnonymously || (!req.user?.id && !respondentName && !respondentEmail);
+    const who = isAnon ? 'Someone (anonymous)' : respondentName || respondentEmail || 'Someone';
+    await User.find({ role: 'admin' })
       .select('_id')
       .lean()
       .then((admins) => {
@@ -940,11 +941,6 @@ export const submitQuestionnaireResponse = async (
             title: `New response: ${doc.title}`,
             body: `${who} just submitted a response.`,
             link: '/admin/questionnaires',
-            group: {
-              key: `questionnaire:${String(doc._id)}`,
-              title: (count) => `${count} new responses: ${doc.title}`,
-              body: () => `${who} and others submitted responses.`,
-            },
           },
           { push: true, urgent: true }
         );
