@@ -16,6 +16,7 @@ import {
 } from '../utils/chat';
 import { verifyToken } from '../utils/token';
 import { setIo, spaceRoom, startViewing, stopViewing, userRoom } from './io';
+import { attachTutorLive } from './tutorLive';
 
 type Ack = (response: { ok: true; data: unknown } | { ok: false; error: string; message: string }) => void;
 
@@ -73,8 +74,8 @@ export const initRealtime = (server: HttpServer) => {
     // Pings keep proxies from closing a quiet connection and spot dead ones
     pingInterval: 25_000,
     pingTimeout: 20_000,
-    // Messages are text; files go straight to storage, never through here
-    maxHttpBufferSize: 64 * 1024,
+    // Chat messages + live 16kHz PCM audio chunks for Gemini Live Tutor
+    maxHttpBufferSize: 256 * 1024,
     // A short drop (tunnel, lift, network switch) picks up where it left off
     connectionStateRecovery: { maxDisconnectionDuration: 2 * 60 * 1000, skipMiddlewares: true },
   });
@@ -118,6 +119,7 @@ export const initRealtime = (server: HttpServer) => {
       }
     }
     socket.emit('ready', { userId });
+    attachTutorLive(socket, userId);
 
     const stopView = () => {
       if (data.viewing) stopViewing(data.viewing, userId);

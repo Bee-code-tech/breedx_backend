@@ -49,6 +49,9 @@ const env = {
   AI_ENGINE_BALANCED: process.env.AI_ENGINE_BALANCED || 'gemini-3.5-flash',
   AI_ENGINE_STRONG: process.env.AI_ENGINE_STRONG || 'gemini-3.1-pro-preview',
   AI_EMBED_MODEL: process.env.AI_EMBED_MODEL || 'gemini-embedding-001',
+  // Real-time bidirectional voice + whiteboard model (Vertex AI Live API)
+  AI_LIVE_MODEL: process.env.AI_LIVE_MODEL || 'gemini-3.8-live',
+  AI_LIVE_LOCATION: process.env.AI_LIVE_LOCATION || 'us-central1',
   // Pictures and diagrams: the quick model for Vega and Lyra, the detailed one for Orion and Polaris.
   // 3.1 Flash spells labels right and takes ~15 s; set AI_IMAGE_PRO to a Pro model once it's quick enough
   AI_IMAGE_FAST: process.env.AI_IMAGE_FAST || 'gemini-3.1-flash-image',
