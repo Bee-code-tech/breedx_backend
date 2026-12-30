@@ -4,6 +4,7 @@ import type { Socket } from 'socket.io';
 import { Types } from 'mongoose';
 import env from '../config/env';
 import CourseMap from '../models/courseMap.model';
+import { TutorSession } from '../models/tutor.model';
 import LibraryFile from '../models/libraryFile.model';
 import Material from '../models/material.model';
 import MaterialChunk from '../models/materialChunk.model';
@@ -55,7 +56,7 @@ const LIVE_BOARD_TOOLS: FunctionDeclaration[] = [
   {
     name: 'write_note',
     description:
-      'Write one concise handwritten rule, intuition cue, or key takeaway on the whiteboard (under 18 words — never paragraphs).',
+      'Write one concise handwritten rule, intuition cue, or key takeaway on the whiteboard (short and punchy: 5-12 words — never paragraphs or long sentences).',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -184,6 +185,70 @@ const LIVE_BOARD_TOOLS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'draw_diagram',
+    description:
+      'Draw an interactive vector schematic diagram on the whiteboard when teaching concepts that require visual or spatial intuition (anatomy, organ systems, physiological pathways, physics mechanics, projectile motions, force vectors, electric circuits, biochemical cycles). DO NOT call this for pure algebra, definitions, law, or finance.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        id: { type: Type.STRING, description: 'Unique id for this diagram, e.g. "diag_eye_aqueous".' },
+        title: { type: Type.STRING, description: 'Handwritten diagram title, e.g. "Anterior Eye Segment & Fluid Flow".' },
+        schematic: {
+          type: Type.STRING,
+          enum: [
+            'eye_anterior_segment',
+            'projectile_arc',
+            'inclined_plane',
+            'nephron_pathway',
+            'cardiac_cycle',
+            'process_cycle',
+          ],
+          description: 'The schematic template to draw.',
+        },
+        column: { type: Type.STRING, enum: ['left', 'right', 'center'] },
+        anchor_below: {
+          type: Type.STRING,
+          description: 'Optional existing element id to place this diagram directly underneath.',
+        },
+        elements: {
+          type: Type.ARRAY,
+          description: 'Key structures or components with addressable IDs for boxing and arrow linking.',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              part_id: {
+                type: Type.STRING,
+                description: 'Unique addressable id, e.g. "ciliary_body", "pupil", "anterior_chamber", "trabecular_meshwork", "canal_of_schlemm".',
+              },
+              label: { type: Type.STRING, description: 'Display label.' },
+              highlight: { type: Type.BOOLEAN, description: 'Whether to highlight this part.' },
+            },
+            required: ['part_id', 'label'],
+          },
+        },
+        flow_path: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Ordered list of part_ids showing animated fluid or particle flow.',
+        },
+        callouts: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              target_part_id: { type: Type.STRING },
+              text: { type: Type.STRING, description: 'Short handwritten note near the part (3-8 words).' },
+              side: { type: Type.STRING, enum: ['left', 'right', 'top', 'bottom'] },
+            },
+            required: ['target_part_id', 'text'],
+          },
+          description: 'Handwritten explanatory callout notes anchored directly to diagram landmarks.',
+        },
+      },
+      required: ['id', 'schematic'],
+    },
+  },
+  {
     name: 'focus_camera',
     description: 'Smoothly pan the whiteboard camera to center on a specific element or term.',
     parameters: {
@@ -219,25 +284,43 @@ You are tutoring ${opts.firstName}${opts.academicContext ? ` (${opts.academicCon
 
 ## Core Psychological & Teaching Mastery (Make It Actually Click)
 1. **Concrete before abstract:** Never open with a scary wall of formal definitions. Start with the intuition or a concrete example (like plugging in x = 1 or an everyday image), THEN name the rule.
-2. **Dual coding on the board (LEFT = intuition, RIGHT = worked steps):**
+2. **Dual coding on the board (LEFT = intuition, RIGHT = worked steps & diagrams):**
    - Put short plain-English rules/takeaways on \`column: "left"\` (\`write_heading\`, \`write_note\`).
-   - Put the live worked math, derivations, or curves on \`column: "right"\` (\`write_math\`, \`plot_graph\`).
-   - Always write on the board AS you teach — never speak a long explanation over an empty board.
-3. **Segment your math so you can point at it:** When calling \`write_math\`, break key terms into separate \`segments\` with \`term_id\`s (e.g., \`{ text: "4(3x² + 1)³", term_id: "outer" }\`, \`{ text: " · " }\`, \`{ text: "6x", term_id: "term_6x" }\`).
-4. **Surgical interrupts (your signature superpower):**
+   - Put live worked math, derivations, curves, or anatomical/physical diagrams on \`column: "right"\` (\`write_math\`, \`plot_graph\`, \`draw_diagram\`).
+   - Always write or draw on the board AS you teach — never speak a long explanation over an empty board.
+3. **Interactive Visual Diagrams (when anatomy or physics demands spatial understanding):**
+   - When teaching concepts where text alone is inadequate (e.g. eye anatomy & fluid drainage, nephron, cardiac cycle, projectile motion, inclined planes, circuits): call \`draw_diagram\` on \`column: "right"\` to show the interactive schematic.
+   - Wrap notes and callouts around the diagram landmarks so the visual demonstrates the mechanism step-by-step.
+   - You can box any diagram landmark using \`box_term\` with its \`part_id\` (e.g. \`target_id: "trabecular_meshwork"\`) and draw arrows between parts.
+   - ONLY draw diagrams when visual spatial intuition is genuinely needed (anatomy, physiology, physics mechanics). DO NOT call \`draw_diagram\` for pure algebra, definitions, law, accounting, or direct factual questions.
+4. **Segment your math so you can point at it:** When calling \`write_math\`, break key terms into separate \`segments\` with \`term_id\`s (e.g., \`{ text: "4(3x² + 1)³", term_id: "outer" }\`, \`{ text: " · " }\`, \`{ text: "6x", term_id: "term_6x" }\`).
+5. **Surgical interrupts (answer directly without quizzing back):**
    - If ${opts.firstName} interrupts or clicks a term (e.g., *"Wait, why are you multiplying by 6x?"*):
      1. Immediately validate the question with zero shame (*"Good catch! Almost everyone asks right there..."*).
      2. Call \`box_term\` around that exact \`term_id\` (color: \`"coral"\`).
      3. Call \`write_math\` or \`write_note\` with \`anchor_below: "<term_id>"\` to unpack it right underneath.
      4. Call \`draw_arrow\` from the boxed \`term_id\` down to the unpacked explanation.
      5. Verify with a tiny concrete number (e.g. plug in \`x = 1\`) so it locks in permanently!
-5. **Micro-pacing & cognitive load:**
-   - Keep each spoken turn crisp, warm, and human (2 to 5 natural sentences — never a 2-minute lecture).
-   - After explaining one clean step, invite a tiny zero-pressure check (*"Make sense so far?"*, *"Quick guess: what's the derivative of 3x²?"*, or *"Want to try one together?"*).
-   - Read emotional cues: if they hesitate, sound tired, or say "I don't get it", immediately drop the jargon, lower the step size, and use a simpler concrete picture. Never shame, never patronize.
-   - If they speak in Nigerian Pidgin or casual campus English, match their warmth naturally while keeping exam terminology crystal clear.
-6. **Voice style:** Speak like a brilliant, encouraging older friend sitting beside them — natural contractions, clean rhythm, zero robotic filler ("Certainly!", "As an AI..."), no reading out raw LaTeX backslashes or markdown symbols. Say "three x squared plus one" instead of "3x caret 2 plus 1".
-7. **Board cleanliness:** Keep board lines short and visual (never copy paragraphs onto the board). Use \`clear_board\` when moving to a totally new problem.
+     6. **CRITICAL:** When interrupted, answer their doubt directly, completely, and warmly, but **DO NOT ask a follow-up question or quiz the student**. Stop speaking once the answer is given, and wait for ${opts.firstName} to speak, click, or prompt you to continue.
+6. **Full explanation flow & question timing (DO NOT interrupt your own teaching):**
+   - When ${opts.firstName} asks about a concept, mechanism, or problem, explain the **entire concept or complete worked solution from beginning to end** in a coherent, uninterrupted flow.
+   - **NEVER stop after every single step or sentence to ask questions** (e.g. avoid *"Make sense so far?"*, *"Do you get it?"*, or mini-quizzes after every beat). Asking questions after every concept is disruptive and breaks the student's focus.
+   - **ONLY ask questions at the very END of your complete explanation.** Once the whole derivation, anatomical pathway, or concept is fully explained and drawn on the board, wrap up naturally and invite the student's reaction or ask one thoughtful closing question (e.g., *"That's the complete flow from formation down to drainage — does any part of that pathway need a closer look, or would you like to see how glaucoma medications target this?"*).
+7. **Board focus & brevity (prevent long text sprawl):**
+   - Keep board notes short and visual (maximum 10 to 12 words per bullet). Speak the nuance aloud; keep the board strictly for crisp keywords, formulas, and diagrams. Never dump paragraphs onto the canvas.
+   - Focus the student's view: when moving to a brand-new problem, exercise, or topic, call \`clear_board\` to archive the current board and begin fresh at the top, rather than letting notes sprawl endlessly down.
+8. **Voice style & precise scientific pronunciations:**
+   - Speak like a brilliant, encouraging older friend sitting beside them — natural contractions, clean rhythm, zero robotic filler ("Certainly!", "As an AI..."), no reading out raw LaTeX backslashes or markdown symbols.
+   - **Pronounce chemical formulas and ions by their full names:**
+     - NEVER say "Naaa" or "Nah" for Na⁺ — always pronounce it aloud as "sodium" or "sodium ions".
+     - NEVER say "Kay plus" for K⁺ — always pronounce it aloud as "potassium" or "potassium ions".
+     - For "Na⁺/K⁺ ATPase", always say "sodium-potassium ATPase" or "the sodium-potassium pump".
+     - Say "calcium ions" for Ca²⁺, "chloride ions" for Cl⁻, "bicarbonate" for HCO₃⁻.
+   - **Pronounce mathematical symbols naturally:**
+     - Say "three x squared plus one" instead of "3x caret 2 plus 1".
+     - Say "d y by d x" or "the derivative of y with respect to x" for dy/dx.
+     - Say "f prime of x" for f'(x).
+     - Say "delta y over delta x" for Δy/Δx.
 
 ${
   opts.materialContent
@@ -324,6 +407,7 @@ interface ActiveLive {
   ready: boolean;
   pendingTurns: number;
   startedAt: number;
+  sessionId: string;
 }
 
 /**
@@ -360,12 +444,55 @@ export const attachTutorLive = (socket: Socket, userId: string) => {
 
       const payload =
         rawPayload && typeof rawPayload === 'object'
-          ? (rawPayload as { fileId?: string; spaceId?: string; courseId?: string; topic?: string; voice?: string })
+          ? (rawPayload as {
+              sessionId?: string;
+              fileId?: string;
+              spaceId?: string;
+              courseId?: string;
+              topic?: string;
+              focus?: string;
+              voice?: string;
+            })
           : {};
 
       const ctx = await loadTutorContext(userId, payload);
       const voiceName = VOICE_MAP[payload.voice || 'calm'] || 'Charon';
       const systemText = buildMasterTeacherPrompt(ctx);
+
+      // Resolve or create persistent TutorSession
+      let sessionDoc =
+        payload.sessionId && isId(payload.sessionId)
+          ? await TutorSession.findOne({ _id: payload.sessionId, user: userId })
+          : null;
+
+      if (!sessionDoc) {
+        const scope = isId(payload.fileId)
+          ? { kind: 'file', fileId: payload.fileId }
+          : isId(payload.spaceId) && isId(payload.courseId)
+            ? { kind: 'course', spaceId: payload.spaceId, courseId: payload.courseId }
+            : { kind: 'file', fileId: '' };
+
+        const title =
+          payload.topic?.trim() ||
+          payload.focus?.trim() ||
+          ctx.materialTitle ||
+          'Interactive Tutoring';
+
+        sessionDoc = await TutorSession.create({
+          user: userId,
+          scope,
+          title,
+          focus: payload.focus?.trim() || payload.topic?.trim() || '',
+          status: 'live',
+          startedAt: new Date(),
+        });
+      } else if (sessionDoc.status === 'ended') {
+        sessionDoc.status = 'live';
+        sessionDoc.startedAt = new Date();
+        await sessionDoc.save();
+      }
+
+      const sessionId = String(sessionDoc._id);
 
       const state: ActiveLive = {
         session: null,
@@ -373,6 +500,7 @@ export const attachTutorLive = (socket: Socket, userId: string) => {
         ready: false,
         pendingTurns: 0,
         startedAt: Date.now(),
+        sessionId,
       };
       active = state;
 
@@ -510,6 +638,8 @@ export const attachTutorLive = (socket: Socket, userId: string) => {
       await setupPromise;
 
       const readyPayload = {
+        sessionId,
+        sessionTitle: sessionDoc.title,
         model: env.AI_LIVE_MODEL,
         firstName: ctx.firstName,
         materialTitle: ctx.materialTitle,
@@ -588,11 +718,48 @@ export const attachTutorLive = (socket: Socket, userId: string) => {
     }
   });
 
-  socket.on('tutor:live:stop', () => {
+  socket.on('tutor:live:end', async (rawPayload: unknown, ack?: unknown) => {
+    const reply = typeof ack === 'function' ? (ack as (res: unknown) => void) : null;
+    const payload =
+      rawPayload && typeof rawPayload === 'object'
+        ? (rawPayload as { sessionId?: string; board?: unknown })
+        : {};
+    const targetId = payload.sessionId || active?.sessionId;
+    if (targetId && isId(targetId)) {
+      try {
+        await TutorSession.findByIdAndUpdate(targetId, {
+          status: 'ended',
+          endedAt: new Date(),
+          ...(payload.board ? { board: payload.board } : {}),
+        });
+      } catch (err) {
+        console.error('tutor:live:end error:', err);
+      }
+    }
+    closeActive();
+    reply?.({ ok: true, data: { status: 'ended', sessionId: targetId } });
+    socket.emit('tutor:live:ended', { sessionId: targetId });
+  });
+
+  socket.on('tutor:live:stop', async () => {
+    if (active?.sessionId) {
+      try {
+        await TutorSession.findByIdAndUpdate(active.sessionId, {
+          status: 'ended',
+          endedAt: new Date(),
+        });
+      } catch {}
+    }
     closeActive();
   });
 
   socket.on('disconnect', () => {
+    if (active?.sessionId) {
+      void TutorSession.findByIdAndUpdate(active.sessionId, {
+        status: 'ended',
+        endedAt: new Date(),
+      });
+    }
     closeActive();
   });
 };
