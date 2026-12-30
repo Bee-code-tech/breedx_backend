@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   createSession,
   deleteProfile,
+  deleteSession,
   endSession,
   getAllowance,
   getAudio,
@@ -32,6 +33,7 @@ router.get('/sessions', listSessions);
 router.post('/sessions', createSession);
 router.get('/sessions/:id', getSession);
 router.post('/sessions/:id/events', aiLimiter, sendEvent);
+router.delete('/sessions/:id', deleteSession);
 router.post('/sessions/:id/end', endSession);
 router.get('/sessions/:id/replay', getReplay);
 

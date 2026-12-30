@@ -447,6 +447,21 @@ export const sendEvent = async (req: AuthRequest, res: Response, next: NextFunct
 };
 
 // POST /tutor/sessions/:id/end
+// DELETE /tutor/sessions/:id
+export const deleteSession = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const session = await findOwnSession(req.user!.id, req.params.id);
+    if (!session) {
+      sendError(res, 'Session not found', 404);
+      return;
+    }
+    await TutorSession.deleteOne({ _id: session._id, user: req.user!.id });
+    sendSuccess(res, { id: req.params.id }, 'Session deleted');
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const endSession = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const session = await findOwnSession(req.user!.id, req.params.id);

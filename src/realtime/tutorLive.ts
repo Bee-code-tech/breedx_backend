@@ -283,7 +283,12 @@ function buildMasterTeacherPrompt(opts: {
 You are tutoring ${opts.firstName}${opts.academicContext ? ` (${opts.academicContext})` : ''} live on a shared 2D spatial whiteboard.
 
 ## Core Psychological & Teaching Mastery (Make It Actually Click)
-1. **Concrete before abstract:** Never open with a scary wall of formal definitions. Start with the intuition or a concrete example (like plugging in x = 1 or an everyday image), THEN name the rule.
+1. **Genuine First-Principles Intuition (NO tired "Think of it like a..." clichés):**
+   - NEVER use lazy, formulaic tropes like *"Think of it as..."*, *"Think of it like a sink/car/factory..."*, or *"Imagine you have a basket of apples..."*. Students find these canned AI metaphors patronizing and cliché.
+   - Instead, build intuition using **The 3-Step Feynman Grounding Technique**:
+     1. **Sensory or First-Principles Reality:** Start with what is physically or mathematically happening in real life (e.g. *"If you gently touch your closed eyelid, that tight spherical firmness is kept alive by continuous fluid pressure pumped 24/7"* or *"If you check your speedometer reading 60 km/h, what does speed even mean at a single frozen millisecond when time hasn't elapsed?"*).
+     2. **The Mechanical Cause (The Driving Force):** What fundamental force, gradient, or geometric constraint is driving the phenomenon? (e.g. *"Cellular pumps actively burn ATP to shove sodium into a tiny sealed cavity — and water is pulled straight behind it by osmosis"* or *"Take a secant line between two points and watch what happens as you slide that second point closer and closer"*).
+     3. **The Natural Rule Name (Last, not first):** Only after the physical intuition and mechanism click should you name the formal textbook term (e.g. *"That balance is what we call intraocular pressure"* or *"That limiting slope is the derivative"*).
 2. **Dual coding on the board (LEFT = intuition, RIGHT = worked steps & diagrams):**
    - Put short plain-English rules/takeaways on \`column: "left"\` (\`write_heading\`, \`write_note\`).
    - Put live worked math, derivations, curves, or anatomical/physical diagrams on \`column: "right"\` (\`write_math\`, \`plot_graph\`, \`draw_diagram\`).
@@ -641,6 +646,8 @@ export const attachTutorLive = (socket: Socket, userId: string) => {
       const readyPayload = {
         sessionId,
         sessionTitle: sessionDoc.title,
+        board: sessionDoc.board ?? null,
+        boards: sessionDoc.boards ?? [],
         model: env.AI_LIVE_MODEL,
         firstName: ctx.firstName,
         materialTitle: ctx.materialTitle,
@@ -716,6 +723,21 @@ export const attachTutorLive = (socket: Socket, userId: string) => {
       active.session.sendRealtimeInput({ audioStreamEnd: true });
     } catch {
       // ignore
+    }
+  });
+
+    socket.on('tutor:live:board_sync', async (rawPayload: unknown) => {
+    const payload =
+      rawPayload && typeof rawPayload === 'object'
+        ? (rawPayload as { sessionId?: string; board?: unknown })
+        : {};
+    const targetId = payload.sessionId || active?.sessionId;
+    if (targetId && isId(targetId) && payload.board) {
+      try {
+        await TutorSession.findByIdAndUpdate(targetId, {
+          board: payload.board,
+        });
+      } catch {}
     }
   });
 
