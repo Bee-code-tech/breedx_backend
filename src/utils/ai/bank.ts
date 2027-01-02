@@ -119,8 +119,11 @@ const keepVerified = async (
       temperature: 0,
       json: VERDICT_SCHEMA,
       system:
-        'You check study questions against the notes they were written from. Mark an item ok only if: the marked answer ' +
-        'is correct according to the notes, exactly one option is right, and the wording is clear and fair. Be strict.' +
+        'You check study questions against the notes they were written from. Mark an item ok only if:\n' +
+        '- For multiple choice (MCQs): The marked answer is correct according to the notes, exactly one option is right, and the wording is clear and fair.\n' +
+        '- For fill-in-the-gap: The gap is unambiguous, natural, and accepted answers match the notes.\n' +
+        '- For theory questions: The question is answerable directly from the notes, strictly contains distinct sub-parts labeled "a." and "b." with mark allocations summing to 10 marks, has no bulky run-on filler, and the rubric criteria are grounded in the notes and total 10 points.\n' +
+        'Be strict.' +
         (strict
           ? ' Also reject any question that common sense or general knowledge alone could answer without studying these notes, ' +
             'and any that only copies a sentence from the notes into a blank.'
@@ -145,39 +148,118 @@ const QUESTION_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          type: { type: 'string', enum: ['mcqs', 'true-false'] },
+          type: { type: 'string', enum: ['mcqs', 'true-false', 'fill-gap', 'theory'] },
           prompt: { type: 'string' },
           choices: { type: 'array', items: { type: 'string' } },
           correct: { type: 'integer' },
+          acceptedAnswers: { type: 'array', items: { type: 'string' } },
+          markingRubric: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                points: { type: 'integer' },
+                criteria: { type: 'string' },
+              },
+              required: ['points', 'criteria'],
+            },
+          },
           explanation: { type: 'string' },
           hint: { type: 'string' },
         },
-        required: ['type', 'prompt', 'choices', 'correct', 'explanation', 'hint'],
+        required: ['type', 'prompt', 'explanation', 'hint'],
       },
     },
   },
   required: ['questions'],
 };
 
-interface RawQuestion {
+export interface RawQuestion {
   type: QuestionType;
   prompt: string;
-  choices: string[];
-  correct: number;
+  choices?: string[];
+  correct?: number;
+  acceptedAnswers?: string[];
+  markingRubric?: { points: number; criteria: string }[];
   explanation: string;
   hint: string;
 }
 
 /** Fixes small slips and drops questions that can't be played. */
-const cleanQuestion = (raw: RawQuestion, types: QuestionType[]): RawQuestion | null => {
+export const cleanQuestion = (raw: RawQuestion, types: QuestionType[]): RawQuestion | null => {
   const prompt = String(raw.prompt ?? '').trim();
   if (!prompt || !types.includes(raw.type)) return null;
+
+  if (raw.type === 'fill-gap') {
+    const accepted = (raw.acceptedAnswers ?? [])
+      .map((a) => String(a).trim())
+      .filter(Boolean);
+    if (!accepted.length) return null;
+    return {
+      ...raw,
+      prompt,
+      choices: [],
+      correct: 0,
+      acceptedAnswers: accepted,
+      markingRubric: [],
+      explanation: String(raw.explanation ?? '').trim(),
+      hint: String(raw.hint ?? '').trim(),
+    };
+  }
+
+  if (raw.type === 'theory') {
+    // Theory questions MUST strictly have sub-parts labeled 'a.' and 'b.'
+    const hasPartA = /(?:^|\n)\s*(?:\(?a\)?|a\.)\s+/i.test(prompt);
+    const hasPartB = /(?:^|\n)\s*(?:\(?b\)?|b\.)\s+/i.test(prompt);
+    if (!hasPartA || !hasPartB) return null;
+
+    const rubric = (raw.markingRubric ?? []).filter(
+      (r) => typeof r.criteria === 'string' && r.criteria.trim() && Number.isInteger(r.points) && r.points > 0
+    );
+    if (!rubric.length) return null;
+
+    // Ensure rubric points strictly sum to 10
+    const totalPoints = rubric.reduce((sum, r) => sum + r.points, 0);
+    let normalizedRubric = rubric;
+    if (totalPoints !== 10) {
+      if (rubric.length === 1) {
+        normalizedRubric = [{ ...rubric[0], points: 10 }];
+      } else {
+        let runningSum = 0;
+        normalizedRubric = rubric.map((r, i) => {
+          if (i === rubric.length - 1) {
+            return { ...r, points: Math.max(1, 10 - runningSum) };
+          }
+          const scaled = Math.max(1, Math.round((r.points / totalPoints) * 10));
+          runningSum += scaled;
+          return { ...r, points: scaled };
+        });
+        const finalSum = normalizedRubric.reduce((s, r) => s + r.points, 0);
+        if (finalSum !== 10) {
+          normalizedRubric[normalizedRubric.length - 1].points += 10 - finalSum;
+        }
+      }
+    }
+
+    return {
+      ...raw,
+      prompt,
+      choices: [],
+      correct: 0,
+      acceptedAnswers: [],
+      markingRubric: normalizedRubric,
+      explanation: String(raw.explanation ?? '').trim(),
+      hint: String(raw.hint ?? '').trim(),
+    };
+  }
+
   if (raw.type === 'true-false') {
     const correct = Number(raw.correct);
     return correct === 0 || correct === 1
       ? { ...raw, prompt, choices: [...TRUE_FALSE], correct, explanation: String(raw.explanation ?? '').trim(), hint: String(raw.hint ?? '').trim() }
       : null;
   }
+
   const choices = (raw.choices ?? []).map((choice) => String(choice).trim());
   const correct = Number(raw.correct);
   const unique = new Set(choices.map((choice) => choice.toLowerCase()));
@@ -191,31 +273,51 @@ const writeQuestions = async (
   topic: Topic,
   difficulty: Difficulty,
   types: QuestionType[],
-  count: number
+  count: number,
+  focus?: string
 ): Promise<{ written: number; kept: number; tokens: TokenCount }> => {
   const context = await contextOf(materialId, topic);
   if (context.length < MIN_CONTEXT_CHARS) return { written: 0, kept: 0, tokens: ZERO_TOKENS };
 
-  const kinds =
-    types.length === 2
-      ? 'Mostly multiple choice, with about one in four true/false.'
-      : types[0] === 'true-false'
-        ? 'All true/false.'
-        : 'All multiple choice.';
+  const hasTheory = types.includes('theory');
+  const hasFillGap = types.includes('fill-gap');
+  let kinds = 'All multiple choice.';
+  if (hasTheory && hasFillGap) {
+    kinds = 'A balanced mixture of theory essay questions and fill-in-the-gap questions.';
+  } else if (hasTheory) {
+    kinds = 'All theory essay questions.';
+  } else if (hasFillGap) {
+    kinds = 'All fill-in-the-gap questions.';
+  } else if (types.length === 2) {
+    kinds = 'Mostly multiple choice, with about one in four true/false.';
+  } else if (types[0] === 'true-false') {
+    kinds = 'All true/false.';
+  }
 
   const { data, tokens } = await generateJson<{ questions: RawQuestion[] }>({
     engine: BACKGROUND_ENGINE,
     temperature: 0.7,
     json: QUESTION_SCHEMA,
     system:
-      "You write exam-style questions for university students from their own course notes. Every question must be answerable from the notes alone. " +
-      'Multiple choice ("mcqs"): 4 options, exactly one correct, and wrong options that are plausible because they match common mistakes. ' +
-      'True/false ("true-false"): choices ["True","False"]; correct is 0 for True, 1 for False. `correct` is the index of the right option. ' +
-      'Never write "all/none of the above", never mention "the notes", "the text" or page numbers in a question. ' +
-      'The explanation says in one or two sentences why the answer is right. The hint nudges without giving the answer away.',
+      'You are an expert university examiner setting authentic degree-level examination questions from student course notes. Every question must be directly answerable from the notes alone.\n' +
+      'Multiple choice ("mcqs"): 4 options, exactly one correct, and wrong options that are plausible because they match common student misconceptions.\n' +
+      'True/false ("true-false"): choices ["True","False"]; correct is 0 for True, 1 for False. `correct` is the index of the right option.\n' +
+      'Fill-in-the-gap ("fill-gap"): Write a natural sentence with a key term or short phrase replaced by "[GAP]". Provide 1 to 3 valid variations in `acceptedAnswers`.\n' +
+      'Theory ("theory"): Write authentic university exam theory questions worth exactly 10 marks total.\n' +
+      '  CRITICAL MANDATE: EVERY theory question MUST strictly have at least two distinct sub-parts labeled "a." and "b." (or "a.", "b.", "c."), each with its allocated marks in parentheses that sum to 10 marks (e.g., 4 marks and 6 marks, or 5 marks and 5 marks). Single-paragraph questions without sub-parts "a." and "b." are STRICTLY FORBIDDEN and will be discarded.\n' +
+      '  Standard University Exam Formats:\n' +
+      '  - Format 1 (Standard sub-parts): Split into two focused questions. E.g.:\n' +
+      '    "a. What is [Concept A]? (4 marks)\\nb. List and explain three key functions of [Concept B]. (6 marks)"\n' +
+      '    "a. Differentiate between [Concept A] and [Concept B]. (5 marks)\\nb. State and explain the clinical significance of [Concept C]. (5 marks)"\n' +
+      '  - Format 2 (Short notes): "Write short notes on the following:\\na. [Concept A] (5 marks)\\nb. [Concept B] (5 marks)"\n' +
+      '  Use authoritative academic directive verbs: "Define", "What is", "List and explain", "Outline", "Differentiate between", "State three differences", "Explain the mechanism of", "Write short notes on".\n' +
+      '  Provide a `markingRubric` array where each item directly matches part a and part b, with points summing to exactly 10 (e.g. 4 marks for part a criteria, 6 marks for part b criteria).\n' +
+      '  The `explanation` provides a concise 2–3 sentence model marking scheme. The `hint` nudges the student toward the key concept without giving away the full answer.\n' +
+      'Never write "all/none of the above", never mention "the notes", "the text", "in the lecture" or page numbers in a question.',
     prompt:
       `Topic: ${topic.chapterTitle} › ${topic.topicTitle}` +
       (topic.concepts.length ? `\nKey concepts: ${topic.concepts.join(', ')}` : '') +
+      (focus ? `\nArea of focus: ${focus}. Prioritize questions testing this area.` : '') +
       `\nDifficulty: ${LEVELS[difficulty]}\n${kinds}\nWrite ${count} different questions.\n\nNotes:\n${context}`,
   });
 
@@ -223,7 +325,15 @@ const writeQuestions = async (
   if (!questions.length) return { written: 0, kept: 0, tokens };
 
   const numbered = questions
-    .map((q, i) => `${i + 1}. ${q.prompt}\n${q.choices.map((choice, c) => `   ${String.fromCharCode(65 + c)}) ${choice}`).join('\n')}\n   → ${String.fromCharCode(65 + q.correct)}`)
+    .map((q, i) => {
+      if (q.type === 'fill-gap') {
+        return `${i + 1}. [FILL-GAP] ${q.prompt}\n   Accepted: ${(q.acceptedAnswers ?? []).join(', ')}\n   → ${(q.acceptedAnswers ?? [])[0] ?? ''}`;
+      }
+      if (q.type === 'theory') {
+        return `${i + 1}. [THEORY]\n${q.prompt}\n   Rubric: ${(q.markingRubric ?? []).map((r) => `${r.points}pts: ${r.criteria}`).join('; ')}\n   → Open-ended`;
+      }
+      return `${i + 1}. ${q.prompt}\n${(q.choices ?? []).map((choice, c) => `   ${String.fromCharCode(65 + c)}) ${choice}`).join('\n')}\n   → ${String.fromCharCode(65 + (q.correct ?? 0))}`;
+    })
     .join('\n');
   const check = await keepVerified(context, numbered, questions.length);
 
@@ -338,7 +448,7 @@ const writeDeepQuestions = async (
   const numbered = questions
     .map(
       (q, i) =>
-        `${i + 1}. ${q.prompt}\n${q.choices.map((choice, c) => `   ${String.fromCharCode(65 + c)}) ${choice}`).join('\n')}\n   → ${String.fromCharCode(65 + q.correct)}`
+        `${i + 1}. ${q.prompt}\n${(q.choices ?? []).map((choice, c) => `   ${String.fromCharCode(65 + c)}) ${choice}`).join('\n')}\n   → ${String.fromCharCode(65 + (q.correct ?? 0))}`
     )
     .join('\n');
   const check = await keepVerified(context, numbered, questions.length, true);
@@ -562,7 +672,7 @@ const pick = async <T extends IQuizBankItem | IFlashcardBankItem>(
   );
 };
 
-export const pickQuestions = (options: PickOptions & { types: QuestionType[] }) =>
+export const pickQuestions = (options: PickOptions & { types: QuestionType[]; focus?: string }) =>
   pick<IQuizBankItem>(
     options,
     async (slot) => {
@@ -582,7 +692,7 @@ export const pickQuestions = (options: PickOptions & { types: QuestionType[] }) 
     (slot, count) =>
       options.deep
         ? writeDeepQuestions(slot.source.material._id as Types.ObjectId, slot.topic, count, slot.source.file.name)
-        : writeQuestions(slot.source.material._id as Types.ObjectId, slot.topic, options.difficulty, options.types, count),
+        : writeQuestions(slot.source.material._id as Types.ObjectId, slot.topic, options.difficulty, options.types, count, options.focus),
     'quiz'
   );
 

@@ -10,7 +10,17 @@ const quizAttemptSchema = new Schema<IQuizAttempt>(
     own: { type: Boolean, required: true },
     warmup: { type: Boolean, default: false },
     answers: {
-      type: [{ _id: false, questionId: String, choice: { type: Number, default: null }, correct: Boolean }],
+      type: [
+        {
+          _id: false,
+          questionId: String,
+          choice: { type: Number, default: null },
+          textAnswer: { type: String, default: null },
+          score: { type: Number, default: null },
+          aiFeedback: { type: String, default: null },
+          correct: Boolean,
+        },
+      ],
       default: [],
     },
     correct: { type: Number, required: true },

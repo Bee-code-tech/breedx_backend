@@ -17,6 +17,7 @@ import {
   QuizSettings,
   TRUE_FALSE,
 } from '../types/quiz';
+import { gradeTheoryQuestions, TheoryQuestionForGrading } from '../utils/ai/grade';
 import { startOfToday } from '../utils/ai/energy';
 import { pickQuestions, Slot, topicsOf } from '../utils/ai/bank';
 import LibraryFile from '../models/libraryFile.model';
@@ -286,6 +287,8 @@ const questionsOf = (quiz: IQuiz, reveal: boolean, spaceSlug: string | null = nu
     ...(reveal
       ? {
           correct: question.correct,
+          acceptedAnswers: question.acceptedAnswers ?? [],
+          markingRubric: question.markingRubric ?? [],
           explanation: question.explanation,
           hint: question.hint,
           ...evidenceOf(question, spaceSlug),
@@ -338,7 +341,10 @@ const toHistoryAttempt = (attempt: IQuizAttempt, number: number) => ({
   seconds: attempt.seconds,
   takenAt: attempt.createdAt,
   answers: Object.fromEntries(
-    attempt.answers.filter((answer) => answer.choice !== null).map((answer) => [answer.questionId, answer.choice])
+    attempt.answers.map((answer) => [
+      answer.questionId,
+      answer.choice !== null ? answer.choice : answer.textAnswer ?? null,
+    ])
   ),
 });
 
@@ -433,9 +439,12 @@ export const generateQuiz = async (req: AuthRequest, res: Response, next: NextFu
   // A space's course materials, e.g. past questions for CBT practice
   const space =
     isId(body.spaceId) ? { id: String(body.spaceId), materialIds: idList(body.spaceMaterialIds), courseIds: idList(body.courseIds) } : null;
-  const count = Number(body.count ?? 10);
-  const difficulty = body.difficulty ?? 'medium';
   const types: QuestionType[] = Array.isArray(body.types) && body.types.length ? [...new Set(body.types as QuestionType[])] : ['mcqs'];
+  const isPaperOnly = types.length > 0 && types.every((t) => t === 'fill-gap' || t === 'theory');
+  const defaultCount = isPaperOnly ? 6 : 10;
+  const count = Number(body.count ?? defaultCount);
+  const focus = typeof body.focus === 'string' && body.focus.trim() ? body.focus.trim().slice(0, 500) : undefined;
+  const difficulty = body.difficulty ?? 'medium';
   const title = typeof body.title === 'string' ? body.title.trim() : '';
   // "By topic": only these topics, e.g. [{ fileId, topicKey: "c2t0" }] from GET /progress
   const topicPicks: { fileId: string; topicKey: string }[] | null = Array.isArray(body.topics)
@@ -468,7 +477,7 @@ export const generateQuiz = async (req: AuthRequest, res: Response, next: NextFu
     return;
   }
   if (types.some((type) => !(QUESTION_TYPES as readonly string[]).includes(type))) {
-    sendError(res, 'Question types can be "mcqs" and "true-false". Short answer is coming soon.', 400);
+    sendError(res, `Question types can be: ${QUESTION_TYPES.join(', ')}`, 400);
     return;
   }
   if (title.length > TITLE_MAX) {
@@ -565,6 +574,7 @@ export const generateQuiz = async (req: AuthRequest, res: Response, next: NextFu
       count,
       difficulty,
       types,
+      focus,
       seen,
       slots,
       onProgress: (progress) => {
@@ -615,6 +625,8 @@ export const generateQuiz = async (req: AuthRequest, res: Response, next: NextFu
         prompt: item.prompt,
         choices: item.choices,
         correct: item.correct,
+        acceptedAnswers: item.acceptedAnswers ?? [],
+        markingRubric: item.markingRubric ?? [],
         explanation: item.explanation,
         hint: item.hint,
         image: null,
@@ -817,25 +829,105 @@ const toPublicAttempt = (attempt: IQuizAttempt) => ({
   createdAt: attempt.createdAt,
 });
 
-type Marked = { questionId: string; choice: number | null; correct: boolean };
+type AnswerInput = {
+  questionId?: string;
+  choice?: unknown;
+  textAnswer?: unknown;
+};
 
-/** Marks answers sent as `[{ questionId, choice }]` against the quiz. */
-const mark = (quiz: IQuiz, input: unknown) => {
-  const chosen = new Map<string, number | null>();
+type Marked = {
+  questionId: string;
+  choice: number | null;
+  textAnswer?: string;
+  score?: number;
+  aiFeedback?: string;
+  correct: boolean;
+};
+
+/** Marks answers sent as `[{ questionId, choice?, textAnswer? }]` against the quiz. */
+const mark = async (quiz: IQuiz, input: unknown): Promise<{ answers: Marked[]; correct: number; total: number; score: number }> => {
+  const answerMap = new Map<string, AnswerInput>();
   if (Array.isArray(input)) {
     for (const answer of input) {
       if (answer && typeof answer.questionId === 'string') {
-        chosen.set(answer.questionId, Number.isInteger(answer.choice) ? answer.choice : null);
+        answerMap.set(answer.questionId, answer as AnswerInput);
       }
     }
   }
-  const answers: Marked[] = quiz.questions.map((question) => {
-    const choice = chosen.get(question.id) ?? null;
-    return { questionId: question.id, choice, correct: choice === question.correct };
-  });
-  const correct = answers.filter((answer) => answer.correct).length;
-  const total = quiz.questions.length;
-  return { answers, correct, total, score: total ? Math.round((correct / total) * 100) : 0 };
+
+  const initialAnswers: Marked[] = [];
+  const theoryToGrade: TheoryQuestionForGrading[] = [];
+
+  for (const question of quiz.questions) {
+    const userAns = answerMap.get(question.id);
+
+    if (question.type === 'theory') {
+      const text = typeof userAns?.textAnswer === 'string' ? userAns.textAnswer.trim() : '';
+      theoryToGrade.push({
+        questionId: question.id,
+        prompt: question.prompt,
+        studentAnswer: text,
+        rubric: question.markingRubric ?? [],
+      });
+      initialAnswers.push({
+        questionId: question.id,
+        choice: null,
+        textAnswer: text,
+        score: 0,
+        aiFeedback: '',
+        correct: false,
+      });
+    } else if (question.type === 'fill-gap') {
+      const rawText = typeof userAns?.textAnswer === 'string' ? userAns.textAnswer.trim() : '';
+      const text = rawText.toLowerCase();
+      const accepted = (question.acceptedAnswers ?? []).map((a) => a.trim().toLowerCase());
+      const isMatch = accepted.length > 0 ? accepted.includes(text) : false;
+      initialAnswers.push({
+        questionId: question.id,
+        choice: null,
+        textAnswer: rawText,
+        score: isMatch ? 10 : 0,
+        aiFeedback: isMatch ? 'Correct!' : `Expected: ${(question.acceptedAnswers ?? []).join(' or ')}`,
+        correct: isMatch,
+      });
+    } else {
+      const choice = Number.isInteger(userAns?.choice) ? (userAns!.choice as number) : null;
+      const isCorrect = choice === question.correct;
+      initialAnswers.push({
+        questionId: question.id,
+        choice,
+        score: isCorrect ? 10 : 0,
+        correct: isCorrect,
+      });
+    }
+  }
+
+  if (theoryToGrade.length > 0) {
+    const { results } = await gradeTheoryQuestions(theoryToGrade);
+    const resultMap = new Map(results.map((r) => [r.questionId, r]));
+
+    for (const ans of initialAnswers) {
+      const res = resultMap.get(ans.questionId);
+      if (res) {
+        ans.score = res.score;
+        ans.aiFeedback = res.feedback;
+        ans.correct = res.score >= 5;
+      }
+    }
+  }
+
+  const totalQuestions = quiz.questions.length;
+  const maxMarks = totalQuestions * 10;
+  const totalEarnedMarks = initialAnswers.reduce((sum, a) => sum + (a.score ?? (a.correct ? 10 : 0)), 0);
+  const correctCount = initialAnswers.filter((a) => a.correct).length;
+  const scorePercent = maxMarks > 0 ? Math.round((totalEarnedMarks / maxMarks) * 100) : 0;
+
+  return {
+    answers: initialAnswers,
+    correct: correctCount,
+    total: totalQuestions,
+    score: scorePercent,
+  };
 };
 
 const readSeconds = (value: unknown) => Math.max(0, Math.min(Math.round(Number(value) || 0), 24 * 60 * 60));
@@ -845,8 +937,14 @@ const resultsOf = (quiz: IQuiz, answers: Marked[], own: boolean, spaceSlug: stri
   own || quiz.settings.showResults
     ? quiz.questions.map((question, index) => ({
         questionId: question.id,
+        type: question.type,
         choice: answers[index].choice,
+        textAnswer: answers[index].textAnswer ?? null,
+        score: answers[index].score ?? (answers[index].correct ? 10 : 0),
+        aiFeedback: answers[index].aiFeedback ?? null,
         correct: question.correct,
+        acceptedAnswers: question.acceptedAnswers ?? [],
+        markingRubric: question.markingRubric ?? [],
         isCorrect: answers[index].correct,
         explanation: question.explanation,
         // Only the quiz's owner gets links into the notes
@@ -895,7 +993,7 @@ export const submitAttempt = async (req: AuthRequest, res: Response, next: NextF
       return;
     }
 
-    const marked = mark(quiz, req.body.answers);
+    const marked = await mark(quiz, req.body.answers);
     const attempt = await QuizAttempt.create({ quiz: quiz._id, user: userId, own, warmup, ...marked, seconds: readSeconds(req.body?.seconds) });
     void recordActivity(userId, 'quiz');
     // How each topic went, and what that means for the student's path: a
@@ -1058,13 +1156,14 @@ export const submitGuestAttempt = async (req: AuthRequest, res: Response, next: 
     }
 
     const claimToken = crypto.randomBytes(24).toString('hex');
+    const marked = await mark(quiz, req.body.answers);
     const attempt = await QuizAttempt.create({
       quiz: quiz._id,
       user: null,
       guestId,
       claimToken,
       own: false,
-      ...mark(quiz, req.body.answers),
+      ...marked,
       seconds: readSeconds(req.body?.seconds),
     });
     void tellOwner(quiz, null);

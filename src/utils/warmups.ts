@@ -200,6 +200,8 @@ export const prepareWarmup = async (
       prompt: item.prompt,
       choices: item.choices,
       correct: item.correct,
+      acceptedAnswers: item.acceptedAnswers ?? [],
+      markingRubric: item.markingRubric ?? [],
       explanation: item.explanation,
       hint: item.hint,
       quote: item.quote,

@@ -89,5 +89,5 @@ export const streakFor = async (userId: string, timeZone: string) => {
     return { day, active: days.has(day), future: day > todayDate };
   });
 
-  return { current, best, activeToday, week };
+  return { current, best, activeToday, week, activeDays: [...days], today: todayDate };
 };

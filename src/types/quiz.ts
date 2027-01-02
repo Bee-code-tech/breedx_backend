@@ -4,7 +4,7 @@ export const DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
 export type Difficulty = (typeof DIFFICULTIES)[number];
 
 // Short-answer questions need AI marking, which comes later
-export const QUESTION_TYPES = ['mcqs', 'true-false'] as const;
+export const QUESTION_TYPES = ['mcqs', 'true-false', 'fill-gap', 'theory'] as const;
 export type QuestionType = (typeof QUESTION_TYPES)[number];
 
 export const TRUE_FALSE = ['True', 'False'];
@@ -20,6 +20,11 @@ export interface BankPlace {
   pageEnd: number;
 }
 
+export interface RubricItem {
+  points: number;
+  criteria: string;
+}
+
 /**
  * A checked quiz question made from one topic of a material. Shared by every
  * student with that file: generated once, reused for everyone's quizzes.
@@ -30,6 +35,8 @@ export interface IQuizBankItem extends Document, BankPlace {
   prompt: string;
   choices: string[];
   correct: number;
+  acceptedAnswers?: string[];
+  markingRubric?: RubricItem[];
   explanation: string;
   /** A nudge without giving the answer away, for quizzes with hints on. */
   hint: string;
@@ -62,6 +69,8 @@ export interface QuizQuestion {
   prompt: string;
   choices: string[];
   correct: number;
+  acceptedAnswers?: string[];
+  markingRubric?: RubricItem[];
   explanation: string;
   hint: string;
   image: string | null;
@@ -125,8 +134,15 @@ export interface IQuizAttempt extends Document {
   own: boolean;
   /** A pre-class warm-up: free, outside the daily limits. */
   warmup: boolean;
-  /** The chosen choice index per question id; null when skipped. */
-  answers: { questionId: string; choice: number | null; correct: boolean }[];
+  /** The chosen choice index or text answer per question id; null when skipped. */
+  answers: {
+    questionId: string;
+    choice: number | null;
+    textAnswer?: string;
+    score?: number;
+    aiFeedback?: string;
+    correct: boolean;
+  }[];
   correct: number;
   total: number;
   score: number;

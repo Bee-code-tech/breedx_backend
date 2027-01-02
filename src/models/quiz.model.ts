@@ -6,8 +6,19 @@ const questionSchema = new Schema(
     id: { type: String, required: true },
     type: { type: String, enum: QUESTION_TYPES, required: true },
     prompt: { type: String, required: true },
-    choices: { type: [String], required: true },
-    correct: { type: Number, required: true },
+    choices: { type: [String], default: [] },
+    correct: { type: Number, default: 0 },
+    acceptedAnswers: { type: [String], default: [] },
+    markingRubric: {
+      type: [
+        {
+          _id: false,
+          points: { type: Number, required: true },
+          criteria: { type: String, required: true },
+        },
+      ],
+      default: [],
+    },
     explanation: { type: String, default: '' },
     hint: { type: String, default: '' },
     image: { type: String, default: null },
